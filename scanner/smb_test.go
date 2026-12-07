@@ -37,6 +37,23 @@ func TestNewSMBConnection_SilentHostTimesOut(t *testing.T) {
 	}
 }
 
+func TestDialectLabel(t *testing.T) {
+	for d, want := range map[uint16]string{
+		smb.DialectSmb_2_0_2: "2.0.2",
+		smb.DialectSmb_2_1:   "2.1",
+		smb.DialectSmb_3_0:   "3.0",
+		smb.DialectSmb_3_0_2: "3.0.2",
+		smb.DialectSmb_3_1_1: "3.1.1",
+		smb.DialectSmb2_ALL:  "", // the wildcard is never a negotiated dialect
+		0:                    "",
+		0x0399:               "",
+	} {
+		if got := dialectLabel(d); got != want {
+			t.Errorf("dialectLabel(0x%04x) = %q, want %q", d, got, want)
+		}
+	}
+}
+
 func TestIsExpectedSMBWriteDeniedError(t *testing.T) {
 	tests := []struct {
 		name string

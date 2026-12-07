@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"context"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"net"
@@ -179,38 +178,37 @@ func CreateScanner(cfg Config) (*scanner.Scanner, error) {
 		}
 	}
 
-	outputWriter := scanner.NewOutputWriter()
 	if outputRawFileName != "" {
 		logger.Debugf("Writing raw output to %s", outputRawFileName)
-		file, err = outputWriter.CreateFile(outputRawFileName, false)
+		file, err = scanner.CreateOutputFile(outputRawFileName, false)
 		if err != nil {
 			return nil, err
 		}
 	}
 	if outputJSONFileName != "" {
 		logger.Debugf("Writing JSONL output to %s", outputJSONFileName)
-		fileJSON, err = outputWriter.CreateFile(outputJSONFileName, resume != nil)
+		fileJSON, err = scanner.CreateOutputFile(outputJSONFileName, resume != nil)
 		if err != nil {
 			return nil, err
 		}
 	}
 	if outputCSVFileName != "" {
 		logger.Debugf("Writing CSV output to %s", outputCSVFileName)
-		fileCSV, err = outputWriter.CreateFile(outputCSVFileName, false)
+		fileCSV, err = scanner.CreateOutputFile(outputCSVFileName, false)
 		if err != nil {
 			return nil, err
 		}
 	}
 	if outputUNCFileName != "" {
 		logger.Debugf("Writing the UNC list to %s", outputUNCFileName)
-		fileUNC, err = outputWriter.CreateFile(outputUNCFileName, false)
+		fileUNC, err = scanner.CreateOutputFile(outputUNCFileName, false)
 		if err != nil {
 			return nil, err
 		}
 	}
 	if outputRelayFileName != "" {
 		logger.Debugf("Writing the relay target list to %s", outputRelayFileName)
-		fileRelay, err = outputWriter.CreateFile(outputRelayFileName, false)
+		fileRelay, err = scanner.CreateOutputFile(outputRelayFileName, false)
 		if err != nil {
 			return nil, err
 		}
@@ -218,11 +216,11 @@ func CreateScanner(cfg Config) (*scanner.Scanner, error) {
 	if outputXMLFileName != "" {
 		logger.Debugf("Writing XML output to %s", outputXMLFileName)
 		// create XML output file and write an XML header line to it
-		fileXML, err = outputWriter.CreateFile(outputXMLFileName, false)
+		fileXML, err = scanner.CreateOutputFile(outputXMLFileName, false)
 		if err != nil {
 			return nil, err
 		}
-		err = outputWriter.WriteXMLHeader(cfg.Version, cfg.CommandLine, cfg.TimeStart, fileXML)
+		err = scanner.WriteXMLHeader(cfg.Version, cfg.CommandLine, cfg.TimeStart, fileXML)
 		if err != nil {
 			return nil, err
 		}
@@ -234,9 +232,7 @@ func CreateScanner(cfg Config) (*scanner.Scanner, error) {
 	// scanner options are created without credentials just to specify global flags
 	// the credentials will be specified on execution of authenticated modules
 	options := &scanner.Options{
-		DCHostname:         "",
 		Dialer:             dialer,
-		Domain:             "",
 		DomainController:   net.IPv4zero,
 		Exclude:            excludeList,
 		ExcludeHosts:       excludeHosts,
@@ -249,29 +245,19 @@ func CreateScanner(cfg Config) (*scanner.Scanner, error) {
 		MaxConnsPerHost:    cfg.MaxConnsPerHost,
 		FileTXT:            file,
 		FileXML:            fileXML,
-		Hash:               "",
-		HashBytes:          []byte{},
 		IOTimeout:          cfg.IOTimeout,
-		Kerberos:           false,
 		List:               cfg.List,
-		LocalAuth:          false,
-		NullSession:        false,
 		OutputHTML:         outputHTML,
 		OutputHTMLFileName: outputHTMLFileName,
-		OutputRawFileName:  outputRawFileName,
-		OutputXMLFileName:  outputXMLFileName,
 		FileJSON:           fileJSON,
 		OutputJSONFileName: outputJSONFileName,
 		FileCSV:            fileCSV,
 		FileUNC:            fileUNC,
 		FileRelay:          fileRelay,
-		Password:           "",
 		Recurse:            cfg.Recurse,
 		Resume:             resume,
 		SmbPort:            cfg.SmbPort,
 		Timeout:            cfg.Timeout,
-		Username:           "",
-		Writer:             outputWriter,
 	}
 
 	// create and return a scanner object
@@ -428,59 +414,11 @@ func ExecuteGuest(ctx context.Context, s *scanner.Scanner, target, username stri
 }
 
 func ExecuteAuth(ctx context.Context, s *scanner.Scanner, target, username, password, hash, aesKey string, localAuth, kerberos bool, dcHostname string, dcIP net.IP) error {
-	var targetDomain string
-	var targetUsername string
-	var err error
-
 	logger.Warn("Executing auth module")
 
-	// if both password and hashes are empty, will use blank password to authenticate
-	// check if both password and hash are provided
-	if password != "" && hash != "" {
-		return errors.New("--password can't be used with --hashes")
-	}
-
-	// check for local authentication option to parse username correctly
-	if localAuth {
-		targetDomain = ""
-		targetUsername = username
-	} else {
-		trySplit := strings.Split(username, "\\")
-		if len(trySplit) != 2 {
-			return errors.New("invalid username. Try DOMAIN\\username")
-		}
-		targetDomain = trySplit[0]
-		targetUsername = trySplit[1]
-	}
-
-	// try to decode hash
-	var hashBytes []byte
-	if hash != "" {
-		hashBytes, err = hex.DecodeString(hash)
-		if err != nil {
-			return err
-		}
-	}
-
-	aesBytes, err := kerberosKey(aesKey, kerberos)
-	if err != nil {
+	if err := setCredentials(s.Options, username, password, hash, aesKey, localAuth, kerberos, dcHostname); err != nil {
 		return err
 	}
-
-	// check if dcHostname is provided with kerberos authentication
-	if kerberos && dcHostname == "" {
-		return errors.New("--kerberos can't be used without --dc-hostname")
-	}
-
-	s.Options.Username = targetUsername
-	s.Options.AESKey = aesBytes
-	s.Options.Password = password
-	s.Options.Hash = hash
-	s.Options.HashBytes = hashBytes
-	s.Options.Domain = targetDomain
-	s.Options.LocalAuth = localAuth
-	s.Options.Kerberos = kerberos
-	s.Options.DCHostname = dcHostname
 	if dcIP != nil {
 		s.Options.DomainController = dcIP
 	}
@@ -503,8 +441,6 @@ type HuntConfig struct {
 }
 
 func ExecuteHunt(ctx context.Context, s *scanner.Scanner, username, password, hash, aesKey string, kerberos bool, dcHostname string, h HuntConfig) error {
-	var targetDomain string
-	var targetUsername string
 	var err error
 
 	logger.Warn("Executing hunt module")
@@ -516,49 +452,14 @@ func ExecuteHunt(ctx context.Context, s *scanner.Scanner, username, password, ha
 		}
 	}
 
-	// if both password and hashes are empty, will use blank password to authenticate
-	// check if both password and hash are provided
-	if password != "" && hash != "" {
-		return errors.New("--password can't be used with --hashes")
-	}
-
-	// check if dcHostname is provided with kerberos authentication
-	if kerberos && dcHostname == "" {
-		return errors.New("--kerberos can't be used without --dc-hostname")
-	}
-
-	// try to parse username in format DOMAIN\username
-	trySplit := strings.Split(username, "\\")
-	if len(trySplit) != 2 {
-		return errors.New("invalid username. Try DOMAIN\\username")
-	}
-	targetDomain = strings.ToLower(trySplit[0])
-	targetUsername = strings.ToLower(trySplit[1])
-
-	// try to decode hash
-	var hashBytes []byte
-	if hash != "" {
-		hashBytes, err = hex.DecodeString(hash)
-		if err != nil {
-			return err
-		}
-	}
-
-	aesBytes, err := kerberosKey(aesKey, kerberos)
-	if err != nil {
+	// a domain account: hunt has no --local-auth
+	if err := setCredentials(s.Options, username, password, hash, aesKey, false, kerberos, dcHostname); err != nil {
 		return err
 	}
-
-	s.Options.Username = targetUsername
-	s.Options.Password = password
-	s.Options.Hash = hash
-	s.Options.HashBytes = hashBytes
-	s.Options.Kerberos = kerberos
-	s.Options.AESKey = aesBytes
-	s.Options.Domain = targetDomain
-	s.Options.LocalAuth = false
+	// the domain names LDAP naming contexts and DNS zones, which are lower case
+	s.Options.Domain = strings.ToLower(s.Options.Domain)
+	s.Options.Username = strings.ToLower(s.Options.Username)
 	s.Options.DomainController = h.DC
-	s.Options.DCHostname = dcHostname
 	s.Options.CustomResolver = h.Resolver
 	s.Options.Forest = h.Forest
 	s.Options.AllowPlaintextLDAP = h.AllowPlaintextLDAP

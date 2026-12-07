@@ -30,6 +30,7 @@ func TestWriteLabels(t *testing.T) {
 			}
 		})
 	}
+	// the labels are part of the text, CSV and JSONL output
 	if WriteLabel != "WRITE" || WriteLabelSubdir != "WRITE (SUBDIR)" || WriteLabelACL != "WRITE (ACL)" {
 		t.Fatal("labels must match NetExec's: WRITE, WRITE (SUBDIR), WRITE (ACL)")
 	}
@@ -125,7 +126,7 @@ func TestSprintHost_WriteLabels(t *testing.T) {
 		{ShareName: "Legacy", ReadPermission: true, WritePermission: true},
 		{ShareName: "Dropbox", WritePermission: true, WriteAccess: "WRITE (SUBDIR),WRITE (ACL)"},
 	}}
-	out := SprintHost(h, nil)
+	out := SprintHost(h)
 	for _, want := range []string{"READ,WRITE (SUBDIR)", "READ,WRITE ", "WRITE (SUBDIR),WRITE (ACL)"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("SprintHost output lacks %q:\n%s", want, out)

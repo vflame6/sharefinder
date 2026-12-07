@@ -181,19 +181,6 @@ func TestParseExcludeSpec_KeepsWholeBlock(t *testing.T) {
 	}
 }
 
-func TestTargetSet_ContainsName(t *testing.T) {
-	set, err := ParseTargetSpec("FS01.corp.local")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !set.ContainsName("fs01.CORP.local") {
-		t.Fatal("ContainsName must be case-insensitive")
-	}
-	if set.ContainsName("fs01") {
-		t.Fatal("ContainsName must match whole names only")
-	}
-}
-
 func TestTargetSet_ResolveNames(t *testing.T) {
 	ex, err := ParseExcludeSpec("fs01.corp.local,ghost.corp.local")
 	if err != nil {

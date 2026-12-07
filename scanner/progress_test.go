@@ -32,11 +32,11 @@ func TestRun_ProgressIsDrawnAndCleared(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	o := &Options{Dialer: d, Timeout: 200 * time.Millisecond, SmbPort: 445, NullSession: true, Mode: AuthNull, Writer: NewOutputWriter(), Progress: true}
+	o := &Options{Dialer: d, Timeout: 200 * time.Millisecond, SmbPort: 445, NullSession: true, Mode: AuthNull, Progress: true}
 	s := NewScanner(o, nil, time.Now(), 2)
 	targets := []DNHost{{IP: net.ParseIP("192.0.2.1")}, {IP: net.ParseIP("192.0.2.2")}, {IP: net.ParseIP("192.0.2.1")}}
 	out := captureLog(t, func() {
-		if err := s.Run(context.Background(), TargetsFromList(targets)); err != nil {
+		if err := s.Run(context.Background(), targetsFromList(targets)); err != nil {
 			t.Error(err)
 		}
 	})

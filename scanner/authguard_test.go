@@ -13,6 +13,13 @@ import (
 	"github.com/jfjallid/go-smb/smb"
 )
 
+// Failures returns the number of rejected logons sent so far.
+func (g *AuthGuard) Failures() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.failures
+}
+
 func logonFailure() error {
 	return fmt.Errorf("session setup: %w", smb.StatusMap[smb.StatusLogonFailure])
 }

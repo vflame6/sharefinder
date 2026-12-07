@@ -1,14 +1,53 @@
 package scanner
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/xml"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"strings"
 	"sync"
+	"time"
 )
+
+// WriteXMLHeader opens the XML output: the declaration, the SharefinderRun
+// element with the scan's version, command line (credentials masked) and
+// start time, and the hosts element that NewXMLSink fills.
+func WriteXMLHeader(version string, commandLine []string, startTime time.Time, writer io.Writer) error {
+	cmd := escapeXML(strings.Join(MaskCredentials(commandLine), " "))
+	header := fmt.Sprintf("<SharefinderRun version=\"%s\" command=\"%s\" time_start=\"%s\" formatted_time_start=\"%s\">\n", version, cmd, startTime.Format("2006-01-02T15:04:05Z07:00"), startTime.Format(dateTimeSecondsFormat))
+
+	content := xml.Header
+	content += header
+	content += "<hosts>\n"
+
+	bufWriter := bufio.NewWriter(writer)
+	_, err := bufWriter.WriteString(content)
+	if err != nil {
+		return err
+	}
+	return bufWriter.Flush()
+}
+
+// writeXMLFooter closes the hosts and SharefinderRun elements with the end time.
+func writeXMLFooter(timeEnd time.Time, writer io.Writer) error {
+	content := "</hosts>\n"
+	content += fmt.Sprintf(
+		"<time_end time=\"%s\" formatted_time=\"%s\"></time_end>",
+		timeEnd.Format("2006-01-02T15:04:05Z07:00"),
+		timeEnd.Format(dateTimeSecondsFormat)) + "\n"
+	content += "</SharefinderRun>"
+
+	bufWriter := bufio.NewWriter(writer)
+	_, err := bufWriter.WriteString(content)
+	if err != nil {
+		return err
+	}
+	return bufWriter.Flush()
+}
 
 // xmlSink writes the legacy XML format without holding listings in memory.
 // Each share's <directory> and root <file> elements are spooled to temporary
@@ -173,6 +212,6 @@ func (x *xmlSink) Close(end EndRecord) error {
 		x.writeHost(h)
 	}
 	x.order = nil
-	x.fail(NewOutputWriter().WriteXMLFooter(end.Time, x.w))
+	x.fail(writeXMLFooter(end.Time, x.w))
 	return x.err
 }

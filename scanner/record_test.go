@@ -21,7 +21,7 @@ func TestNewScanID(t *testing.T) {
 	if second := NewScanID(); second <= first {
 		t.Fatalf("scan ids must sort by time: %q then %q", first, second)
 	}
-	if NewScanID() == NewScanID() {
+	if a, b := NewScanID(), NewScanID(); a == b {
 		t.Fatal("scan ids must be unique")
 	}
 }

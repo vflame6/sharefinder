@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net"
 	"reflect"
-	"strings"
 	"testing"
 
 	"github.com/go-ldap/ldap/v3"
@@ -44,31 +43,23 @@ func TestChooseBind(t *testing.T) {
 	allowed := LDAPOptions{Username: "u", Password: "p", AllowPlaintext: true}
 
 	tests := []struct {
-		name    string
-		o       LDAPOptions
-		t       ldapTransport
-		want    bindMethod
-		wantErr bool
+		name string
+		o    LDAPOptions
+		t    ldapTransport
+		want bindMethod
 	}{
-		{"kerberos over LDAPS", kerberos, transportLDAPS, bindGSSAPI, false},
-		{"kerberos over plain", kerberos, transportPlain, bindGSSAPI, false},
-		{"hash over plain", hash, transportPlain, bindNTLMHash, false},
-		{"password over LDAPS", password, transportLDAPS, bindSimple, false},
-		{"password over StartTLS", password, transportStartTLS, bindSimple, false},
-		{"password over plain uses NTLM", password, transportPlain, bindNTLMPassword, false},
-		{"password over plain, simple bind allowed", allowed, transportPlain, bindSimple, false},
+		{"kerberos over LDAPS", kerberos, transportLDAPS, bindGSSAPI},
+		{"kerberos over plain", kerberos, transportPlain, bindGSSAPI},
+		{"hash over plain", hash, transportPlain, bindNTLMHash},
+		{"password over LDAPS", password, transportLDAPS, bindSimple},
+		{"password over StartTLS", password, transportStartTLS, bindSimple},
+		{"password over plain uses NTLM", password, transportPlain, bindNTLMPassword},
+		{"password over plain, simple bind allowed", allowed, transportPlain, bindSimple},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := chooseBind(tt.o, tt.t)
-			if tt.wantErr {
-				if err == nil || !strings.Contains(err.Error(), "--allow-plaintext-ldap") {
-					t.Fatalf("expected an error naming --allow-plaintext-ldap, got %v", err)
-				}
-				return
-			}
-			if err != nil || got != tt.want {
-				t.Fatalf("chooseBind = %v, %v; want %v", got, err, tt.want)
+			if got := chooseBind(tt.o, tt.t); got != tt.want {
+				t.Fatalf("chooseBind = %v, want %v", got, tt.want)
 			}
 		})
 	}

@@ -42,8 +42,6 @@ type Options struct {
 	LocalAuth          bool                                    // --local-auth
 	Mode               AuthMode
 	NullSession        bool
-	OutputRawFileName  string
-	OutputXMLFileName  string
 	OutputJSONFileName string
 	OutputHTML         bool // --output-html
 	OutputHTMLFileName string
@@ -56,5 +54,4 @@ type Options struct {
 	Username           string         // part of --username
 	WriteCheck         WriteCheckMode // --write-check
 	Sink               Sink           // where results go; built by StartOutputs
-	Writer             *OutputWriter
 }

@@ -264,7 +264,7 @@ func TestReport_ScriptWritesNoMarkup(t *testing.T) {
 // and so draw no icons.
 func TestReport_LoadsNoFiles(t *testing.T) {
 	// a CSS url(), not a script's method such as DataTables' ajax.url()
-	for _, m := range regexp.MustCompile(`(?:^|[^.\w$])url\(\s*["']?([^)"']*)`).FindAllStringSubmatch(HTMLHeader+reportHead+reportTail, -1) {
+	for _, m := range regexp.MustCompile(`(?:^|[^.\w$])url\(\s*["']?([^)"']*)`).FindAllStringSubmatch(reportVendor+reportHead+reportTail, -1) {
 		if !strings.HasPrefix(m[1], "data:") && !strings.HasPrefix(m[1], "#") {
 			t.Errorf("the report loads %q", m[1])
 		}

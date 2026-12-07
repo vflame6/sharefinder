@@ -12,7 +12,7 @@ import (
 // of every target, with its own large pool and short timeout, so that only
 // hosts that answer wait for an SMB worker.
 type SweepConfig struct {
-	Enabled bool          // --discovery
+	Enabled bool          // unless --disable-discovery
 	Threads int           // --discovery-threads
 	Timeout time.Duration // --connect-timeout
 }

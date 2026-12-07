@@ -26,6 +26,30 @@ func OutputPath(base, ext string) string {
 	return base + ext
 }
 
+// CreateOutputFile creates filename, and the directories above it, or opens
+// it to append to with appendToFile.
+func CreateOutputFile(filename string, appendToFile bool) (*os.File, error) {
+	if filename == "" {
+		return nil, errors.New("empty filename")
+	}
+
+	dir := filepath.Dir(filename)
+
+	if dir != "" {
+		if _, err := os.Stat(dir); os.IsNotExist(err) {
+			err := os.MkdirAll(dir, os.ModePerm)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+
+	if appendToFile {
+		return os.OpenFile(filename, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
+	}
+	return os.Create(filename)
+}
+
 // CheckOverwrite refuses output paths that already exist unless force is set,
 // and two outputs that would write the same file.
 func CheckOverwrite(paths []string, force bool) error {

@@ -398,12 +398,6 @@ func (t *TargetSet) ContainsIP(ip net.IP) bool {
 	return ok
 }
 
-// ContainsName reports whether the set holds the hostname, ignoring case.
-func (t *TargetSet) ContainsName(name string) bool {
-	_, ok := t.nameSet[strings.ToLower(strings.TrimSuffix(name, "."))]
-	return ok
-}
-
 // MatchesName reports whether name is excluded by the set: an exact,
 // case-insensitive match, or a short name (no dot) in the set equal to the
 // first label of name, so excluding fs01 also excludes fs01.corp.local.

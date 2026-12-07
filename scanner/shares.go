@@ -29,7 +29,7 @@ func checkShares(ctx context.Context, c shareChecker, shares []mssrvs.NetShare, 
 			continue
 		}
 
-		checked := Share{ShareName: share.Name, Description: share.Comment, TypeID: share.TypeId, ShareType: shareTypeName(share.TypeId)}
+		checked := Share{ShareName: share.Name, Description: share.Comment, ShareType: shareTypeName(share.TypeId)}
 		checked.ReadPermission = c.CheckReadAccess(share.Name) == nil
 		// only disk shares hold files; a test file on a print queue is a print job
 		if isDiskShare(share.TypeId) {

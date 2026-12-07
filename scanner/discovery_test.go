@@ -15,7 +15,7 @@ func sweepScanner(t *testing.T, port, threads int, timeout time.Duration) *Scann
 	if err != nil {
 		t.Fatal(err)
 	}
-	o := &Options{Dialer: d, SmbPort: port, Writer: NewOutputWriter(),
+	o := &Options{Dialer: d, SmbPort: port,
 		Discovery: SweepConfig{Enabled: true, Threads: threads, Timeout: timeout}}
 	return NewScanner(o, nil, time.Now(), 2)
 }

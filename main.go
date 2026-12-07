@@ -69,7 +69,7 @@ var (
 	// null command
 	// find null sessions shares and permissions
 	nullCommand   = app.Command("null", "null session module")
-	nullTargetArg = nullCommand.Arg("target", "Target, IP range of filename").Required().String()
+	nullTargetArg = nullCommand.Arg("target", "Target, IP range or filename").Required().String()
 
 	// guest command
 	// find guest authentication shares and permissions
@@ -185,7 +185,7 @@ func main() {
 	// credentials are asked for before any output file is created and before
 	// the scan's Ctrl+C handling starts: an interrupted prompt leaves nothing
 	var password string
-	var matrixIDs cmd.Identities
+	var matrixIDs []scanner.Identity
 	switch command {
 	case authCommand.FullCommand():
 		password, err = cmd.Password(*authUsernameFlag, *authPasswordFlag, authPasswordSet, *authHashFlag, *authAESKeyFlag, *authKerberosFlag)

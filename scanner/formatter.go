@@ -2,7 +2,6 @@ package scanner
 
 import (
 	"fmt"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -47,31 +46,6 @@ func writeFiles(b *strings.Builder, files []File) {
 	}
 }
 
-// SprintFiles formats a file listing. It runs in linear time: 80,000 files
-// used to take over a minute with string concatenation.
-func SprintFiles(files []File) string {
-	var b strings.Builder
-	b.Grow(len(files) * 64)
-	writeFiles(&b, files)
-	return b.String()
-}
-
-// SprintDirectories formats the listing of each directory.
-func SprintDirectories(ip, share string, dirs []Directory) string {
-	var b strings.Builder
-	writeDirectories(&b, ip, share, dirs)
-	return b.String()
-}
-
-func writeDirectories(b *strings.Builder, ip, share string, dirs []Directory) {
-	for _, dir := range dirs {
-		fmt.Fprintf(b, "Listing directory %s\\%s\\%s\n", ip, share, dir.Name)
-		writeListingHeader(b)
-		writeFiles(b, dir.Files)
-		b.WriteString("\n")
-	}
-}
-
 func sharePermissions(share Share) string {
 	var permissions []string
 	if share.ReadPermission {
@@ -87,7 +61,7 @@ func sharePermissions(share Share) string {
 }
 
 // SprintHost formats the share table of a host.
-func SprintHost(h Host, exclude []string) string {
+func SprintHost(h Host) string {
 	// widen the permissions column for labels such as WRITE (SUBDIR)
 	width := 16
 	for _, share := range h.Shares {
@@ -102,27 +76,8 @@ func SprintHost(h Host, exclude []string) string {
 	fmt.Fprintf(&b, row, "Share", "Permissions", "Description")
 	fmt.Fprintf(&b, row, strings.Repeat("-", 5), strings.Repeat("-", 11), strings.Repeat("-", 10))
 	for _, share := range h.Shares {
-		if slices.Contains(exclude, share.ShareName) {
-			continue
-		}
 		fmt.Fprintf(&b, row, printable(share.ShareName), sharePermissions(share), printable(share.Description))
 	}
 	b.WriteString("\n")
-	return b.String()
-}
-
-// SprintShares formats the listings of the readable shares of a host.
-func SprintShares(h Host, exclude []string) string {
-	var b strings.Builder
-	for _, share := range h.Shares {
-		if !share.ReadPermission || slices.Contains(exclude, share.ShareName) {
-			continue
-		}
-		fmt.Fprintf(&b, "Listing share %s\\%s\n", h.IP, share.ShareName)
-		writeListingHeader(&b)
-		writeFiles(&b, share.Files)
-		b.WriteString("\n")
-		writeDirectories(&b, h.IP, share.ShareName, share.Directories)
-	}
 	return b.String()
 }

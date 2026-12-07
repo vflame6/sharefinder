@@ -20,6 +20,8 @@ import (
 // script that fills the page). Names, remarks and paths reach the page only as
 // JSON data rendered as text, never as markup.
 var (
+	//go:embed vendor.html
+	reportVendor string
 	//go:embed report_head.html
 	reportHead string
 	//go:embed report_tail.html
@@ -196,7 +198,7 @@ func WriteReport(jsonlPath string, w io.Writer) error {
 	rep.summary.Hosts, rep.summary.Shares = len(rep.hosts), len(rep.shares)
 
 	bw := bufio.NewWriterSize(w, 256<<10)
-	_, _ = bw.WriteString(HTMLHeader)
+	_, _ = bw.WriteString(reportVendor)
 	_, _ = bw.WriteString(reportHead)
 	for _, block := range []struct {
 		id   string

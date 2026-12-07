@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/xml"
 	"fmt"
 	"io"
 	"runtime"
@@ -120,26 +121,24 @@ func TestXMLSink_MatchesLegacyShape(t *testing.T) {
 	}
 	itFiles := []File{{Parent: "IT", Type: "file", Name: "web.config", Size: 109, LastModified: sinkMtime}}
 	admin := true
-	facts := Host{Time: sinkTime, IP: "10.0.0.5", Version: "Windows", Hostname: "FS01", Domain: "corp.local", Signing: true, Session: "user", Admin: &admin}
-
-	legacyHost := facts
-	legacyHost.Shares = []Share{
-		{ShareName: "Data", Description: "Department data", ReadPermission: true, WritePermission: true, WriteAccess: "WRITE",
-			Files: rootFiles, Directories: []Directory{{Name: "IT", LastModified: sinkMtime, Files: itFiles}}},
-		{ShareName: "Public", ReadPermission: true},
-	}
-	var legacy bytes.Buffer
-	if err := NewOutputWriter().WriteXMLHost(legacyHost, &legacy); err != nil {
-		t.Fatal(err)
-	}
+	h := Host{Time: sinkTime, IP: "10.0.0.5", Version: "Windows", Hostname: "FS01", Domain: "corp.local", Signing: true, Session: "user", Admin: &admin,
+		Shares: []Share{
+			{ShareName: "Data", Description: "Department data", ReadPermission: true, WritePermission: true, WriteAccess: "WRITE"},
+			{ShareName: "Public", ReadPermission: true},
+		}}
+	// the host element as xml.Marshal wrote it when listings were kept in
+	// memory, byte for byte: in a share, its directories come before the
+	// files of its root
+	const legacy = `<host time="2026-11-26T10:00:00Z" ip="10.0.0.5" version="Windows" hostname="FS01" domain="corp.local" signing="true" session="user" admin="true">` +
+		`<share share_name="Data" description="Department data" read_permission="true" write_permission="true" write_access="WRITE">` +
+		`<directory parent="" name="IT" size="0" last_modified="2026-11-25T21:34:51Z">` +
+		`<file parent="IT" type="file" name="web.config" size="109" last_modified="2026-11-25T21:34:51Z"></file></directory>` +
+		`<file parent="" type="dir" name="IT" size="0" last_modified="2026-11-25T21:34:51Z"></file>` +
+		`<file parent="" type="file" name="readme.txt" size="5" last_modified="2026-11-25T21:34:51Z"></file></share>` +
+		`<share share_name="Public" description="" read_permission="true" write_permission="false"></share></host>` + "\n"
 
 	var out bytes.Buffer
 	sink := NewXMLSink(&out, t.TempDir())
-	h := facts
-	h.Shares = []Share{
-		{ShareName: "Data", Description: "Department data", ReadPermission: true, WritePermission: true, WriteAccess: "WRITE"},
-		{ShareName: "Public", ReadPermission: true},
-	}
 	sink.HostEnumerated(&h)
 	sink.DirListed(&h, &h.Shares[0], Directory{Files: rootFiles}, 0)
 	sink.DirListed(&h, &h.Shares[0], Directory{Name: "IT", LastModified: sinkMtime, Files: itFiles}, 1)
@@ -147,14 +146,27 @@ func TestXMLSink_MatchesLegacyShape(t *testing.T) {
 	sink.ShareFinished(&h, &h.Shares[1])
 	sink.HostFinished(&h)
 
-	if out.String() != legacy.String() {
-		t.Fatalf("XML host element:\n%s\nwant (legacy)\n%s", out.String(), legacy.String())
+	if out.String() != legacy {
+		t.Fatalf("XML host element:\n%s\nwant (legacy)\n%s", out.String(), legacy)
 	}
 	if err := sink.Close(EndRecord{Time: sinkTime}); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.HasSuffix(out.String(), "</SharefinderRun>") {
 		t.Fatalf("Close must write the footer: %q", out.String())
+	}
+}
+
+func TestXMLHost_Identity(t *testing.T) {
+	out, err := xml.Marshal(Host{IP: "10.0.0.5", Identity: "guest"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(out), `identity="guest"`) {
+		t.Fatalf("a matrix host says whose view it is: %s", out)
+	}
+	if out, _ := xml.Marshal(Host{IP: "10.0.0.5"}); strings.Contains(string(out), "identity") {
+		t.Fatalf("a single-identity scan keeps the legacy shape: %s", out)
 	}
 }
 
@@ -169,7 +181,7 @@ func TestXMLSink_CloseWritesUnfinishedHosts(t *testing.T) {
 		t.Fatal(err)
 	}
 	doc := `<?xml version="1.0" encoding="UTF-8"?><SharefinderRun><hosts>` + out.String()
-	run, err := ParseSharefinderRun([]byte(doc))
+	run, err := parseSharefinderRun([]byte(doc))
 	if err != nil {
 		t.Fatalf("XML after an interrupted host does not parse: %v\n%s", err, doc)
 	}
@@ -195,6 +207,38 @@ func TestTextBlock_EscapesControlChars(t *testing.T) {
 		}
 		if !strings.Contains(out, `Listing share \\10.0.0.5\Data`) && !strings.Contains(out, `Listing share 10.0.0.5\Data`) {
 			t.Errorf("%s: missing listing header: %q", name, out)
+		}
+	}
+}
+
+// The text listing of a share: its root, then each directory, with the Type,
+// Size, LastWriteTime and Name columns.
+func TestTextSink_Listing(t *testing.T) {
+	var file bytes.Buffer
+	console := captureLog(t, func() {
+		sink := NewTextSink(&file)
+		h := &Host{IP: "10.0.0.5", Shares: []Share{{ShareName: "Data", ReadPermission: true}}}
+		sink.DirListed(h, &h.Shares[0], Directory{Files: []File{
+			{Type: "dir", Name: "IT", LastModified: sinkMtime},
+			{Type: "file", Name: "readme.txt", Size: 1024, LastModified: sinkMtime},
+		}}, 0)
+		sink.DirListed(h, &h.Shares[0], Directory{Name: "IT", Files: []File{{Type: "file", Name: "web.config", Size: 109, LastModified: sinkMtime}}}, 1)
+	})
+	want := `Listing share 10.0.0.5\Data
+Type      Size  LastWriteTime     Name
+----      ----  -------------     ----
+dir        0 B  25/11/2026 21:34  IT
+file    1.0 kB  25/11/2026 21:34  readme.txt
+
+Listing directory 10.0.0.5\Data\IT
+Type      Size  LastWriteTime     Name
+----      ----  -------------     ----
+file     109 B  25/11/2026 21:34  web.config
+
+`
+	for name, got := range map[string]string{"console": console, "file": file.String()} {
+		if got != want {
+			t.Errorf("%s listing:\n%s\nwant\n%s", name, got, want)
 		}
 	}
 }

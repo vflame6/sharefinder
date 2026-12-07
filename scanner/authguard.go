@@ -113,13 +113,6 @@ func (g *AuthGuard) Err() error {
 	return g.tripped
 }
 
-// Failures returns the number of rejected logons sent so far.
-func (g *AuthGuard) Failures() int {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return g.failures
-}
-
 // authLimitError explains why the scan stopped.
 type authLimitError struct {
 	failures, max int

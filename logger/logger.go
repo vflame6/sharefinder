@@ -4,6 +4,7 @@
 package logger
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -73,7 +74,7 @@ func SetWriters(out, errOut io.Writer) {
 // SetLoggerOptions configures debug and quiet parameters
 func SetLoggerOptions(debug, quiet bool) error {
 	if debug && quiet {
-		return fmt.Errorf("debug mode can not be used with quiet mode")
+		return errors.New("debug mode cannot be used with quiet mode")
 	}
 
 	Log.Debug = debug
@@ -200,11 +201,6 @@ func Info(msg string) {
 	Log.mutex.Lock()
 	defer Log.mutex.Unlock()
 	above(func() { writeResult(msg) })
-}
-
-// Infof works like Info with format string parsing
-func Infof(format string, args ...any) {
-	Info(fmt.Sprintf(format, args...))
 }
 
 // Warn prints a status message on stderr; --quiet suppresses it.

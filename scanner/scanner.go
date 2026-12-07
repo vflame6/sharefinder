@@ -14,7 +14,7 @@ import (
 	"github.com/vflame6/sharefinder/logger"
 )
 
-// Scanner is a struct so store scanner's configuration and execute commands
+// Scanner is a struct to store scanner's configuration and execute commands
 type Scanner struct {
 	Options     *Options
 	CommandLine []string
@@ -145,7 +145,7 @@ func (s *Scanner) closeOutputs() {
 // writeHTMLReport renders the HTML report from the scan's JSONL output.
 func (s *Scanner) writeHTMLReport() error {
 	logger.Debugf("Generating HTML report. Output file: %s", s.Options.OutputHTMLFileName)
-	f, err := s.Options.Writer.CreateFile(s.Options.OutputHTMLFileName, false)
+	f, err := CreateOutputFile(s.Options.OutputHTMLFileName, false)
 	if err != nil {
 		return err
 	}
@@ -154,20 +154,6 @@ func (s *Scanner) writeHTMLReport() error {
 		return err
 	}
 	return f.Close()
-}
-
-// TargetsFromList returns a Producer that sends hosts in order.
-func TargetsFromList(hosts []DNHost) Producer {
-	return func(ctx context.Context, out chan<- DNHost) error {
-		for _, h := range hosts {
-			select {
-			case <-ctx.Done():
-				return context.Cause(ctx)
-			case out <- h:
-			}
-		}
-		return nil
-	}
 }
 
 // EnumerateDomainComputers lists the computers of the domain (or forest) by

@@ -14,10 +14,16 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/vflame6/sharefinder/internal/smbtest"
+	srvsvcsrv "github.com/jfjallid/go-smb/dcerpc/mssrvs/server"
+	dcserver "github.com/jfjallid/go-smb/dcerpc/server"
+	"github.com/jfjallid/go-smb/ntlmssp"
+	"github.com/jfjallid/go-smb/smb"
+	"github.com/jfjallid/go-smb/smb/server"
+	"github.com/jfjallid/go-smb/smb/server/filevfs"
 	"github.com/vflame6/sharefinder/logger"
 )
 
@@ -28,21 +34,168 @@ const (
 	testPassword = "Testpass1!"
 )
 
-func labShares() []smbtest.Share {
-	return []smbtest.Share{
+// The test server is go-smb's SMB server: file-backed shares, one account,
+// the guest and anonymous switches, and the srvsvc pipe that share
+// enumeration needs. It is not Windows: ACLs are not enforced on
+// write-access opens, so negative mask write checks need a real server.
+
+// testShare is one disk share served from a temporary directory.
+type testShare struct {
+	Name   string
+	Remark string
+	// Files maps a slash-separated path to its content; a path ending in "/"
+	// creates a directory.
+	Files map[string]string
+	// Writable lets the configured user write; GuestWritable and
+	// AnonymousWritable do the same for guest and null sessions.
+	Writable, GuestWritable, AnonymousWritable bool
+}
+
+// testServerConfig describes the test server.
+type testServerConfig struct {
+	Shares         []testShare
+	User, Password string
+	// AllowGuest maps failed logons with a user name to a guest session;
+	// AllowAnonymous accepts null sessions.
+	AllowGuest, AllowAnonymous bool
+	SigningRequired            bool
+	// Latency delays every request, to keep long operations in flight.
+	Latency time.Duration
+	// DNSName is the DNS computer name the server reports in NTLM target info.
+	DNSName string
+}
+
+// testServer is a running in-process SMB server.
+type testServer struct {
+	port   int
+	roots  map[string]string
+	logons atomic.Int64
+}
+
+// startTestServer serves cfg on 127.0.0.1 until the test ends.
+func startTestServer(t testing.TB, cfg testServerConfig) *testServer {
+	t.Helper()
+	s := &testServer{roots: make(map[string]string)}
+
+	accounts := map[string]*server.Account{}
+	if cfg.User != "" {
+		accounts[cfg.User] = &server.Account{NTHash: ntlmssp.Ntowfv1(cfg.Password)}
+	}
+	srv := &server.Server{Config: &server.ServerConfig{
+		NetBIOSName:     "SMBTEST",
+		NetBIOSDomain:   "WORKGROUP",
+		DnsComputerName: cfg.DNSName,
+		// no Domain: accept the account whatever domain the client names,
+		// as a standalone server does for local accounts
+		Authenticator:   &server.MapAuthenticator{Accounts: accounts},
+		AllowGuest:      cfg.AllowGuest,
+		AllowAnonymous:  cfg.AllowAnonymous,
+		SigningRequired: cfg.SigningRequired,
+		OnSessionSetup: func(_ *server.Conn, _ *server.Session, _ []byte, stage server.SessionSetupStage) (*server.Status, error) {
+			if stage == server.SessionSetupStageAuthenticate {
+				s.logons.Add(1)
+			}
+			return nil, nil
+		},
+	}}
+	if cfg.Latency > 0 {
+		srv.Config.OnRawRequest = func(*server.Conn, []byte) (bool, error) {
+			time.Sleep(cfg.Latency)
+			return false, nil
+		}
+	}
+
+	for _, share := range cfg.Shares {
+		root := t.TempDir()
+		writeShareFiles(t, root, share.Files)
+		vfs, err := filevfs.New(filevfs.Options{Root: root})
+		if err != nil {
+			t.Fatalf("test server: share %s: %v", share.Name, err)
+		}
+		writers := map[string]bool{} // non-nil: only listed users may write
+		if share.Writable && cfg.User != "" {
+			writers[strings.ToLower(cfg.User)] = true
+		}
+		srv.RegisterShare(share.Name, server.Share{
+			Type:              smb.ShareTypeDisk,
+			Remark:            share.Remark,
+			VFS:               vfs,
+			WritableUsers:     writers,
+			GuestWritable:     share.GuestWritable,
+			AnonymousWritable: share.AnonymousWritable,
+		})
+		s.roots[share.Name] = root
+	}
+
+	srvsvc := &srvsvcsrv.Service{ServerName: "SMBTEST", Shares: srvsvcsrv.FromConfig(srv.Config)}
+	srv.Config.PipeOpener = &server.MapPipeOpener{Pipes: map[string]func(*server.Session) (server.PipeBackend, error){
+		"srvsvc": func(*server.Session) (server.PipeBackend, error) {
+			return dcserver.NewPipeHandler("srvsvc", srvsvc), nil
+		},
+	}}
+
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("test server: listen: %v", err)
+	}
+	served := make(chan struct{})
+	go func() {
+		defer close(served)
+		_ = srv.Serve(l)
+	}()
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(ctx)
+		<-served
+	})
+	s.port = l.Addr().(*net.TCPAddr).Port
+	return s
+}
+
+// Port is the TCP port the server listens on.
+func (s *testServer) Port() int { return s.port }
+
+// LogonAttempts counts authenticate-stage session setups the server received.
+func (s *testServer) LogonAttempts() int { return int(s.logons.Load()) }
+
+// Root returns the directory backing a share.
+func (s *testServer) Root(share string) string { return s.roots[share] }
+
+func writeShareFiles(t testing.TB, root string, files map[string]string) {
+	t.Helper()
+	for path, content := range files {
+		full := filepath.Join(root, filepath.FromSlash(path))
+		if strings.HasSuffix(path, "/") {
+			if err := os.MkdirAll(full, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func labShares() []testShare {
+	return []testShare{
 		{Name: "DATA", Remark: "Department data", Writable: true, Files: map[string]string{"IT/web.config": "secret", "readme.txt": "hello"}},
 		{Name: "PUBLIC", Remark: "Read only", Files: map[string]string{"notice.txt": "hi"}},
 	}
 }
 
-func integrationOptions(port int, ioTimeout time.Duration) *Options {
+func integrationOptions(port int) *Options {
+	const ioTimeout = 5 * time.Second
 	d, _ := NewDialer("", 2*time.Second, ioTimeout)
 	return &Options{
 		Dialer:     d,
 		IOTimeout:  ioTimeout,
 		Timeout:    2 * time.Second,
 		SmbPort:    port,
-		Writer:     NewOutputWriter(),
 		Exclude:    []string{"IPC$"},
 		WriteCheck: WriteCheckFile,
 		Depth:      0,
@@ -67,35 +220,35 @@ func asNull(o *Options) *Options {
 
 // scanXML scans 127.0.0.1 with o and returns the parsed XML output and the
 // error Run returned.
-func scanXML(t *testing.T, ctx context.Context, o *Options) (*SharefinderRun, error) {
+func scanXML(t *testing.T, ctx context.Context, o *Options) (*sharefinderRun, error) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "out.xml")
-	f, err := o.Writer.CreateFile(path, false)
+	f, err := CreateOutputFile(path, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := o.Writer.WriteXMLHeader("test", nil, time.Now(), f); err != nil {
+	if err := WriteXMLHeader("test", nil, time.Now(), f); err != nil {
 		t.Fatal(err)
 	}
-	o.FileXML, o.OutputXMLFileName = f, path
+	o.FileXML = f
 
 	s := NewScanner(o, nil, time.Now(), 2)
 	s.StartOutputs()
-	runErr := s.Run(ctx, TargetsFromList([]DNHost{{IP: net.ParseIP("127.0.0.1")}}))
+	runErr := s.Run(ctx, targetsFromList([]DNHost{{IP: net.ParseIP("127.0.0.1")}}))
 	s.CloseOutputter()
 
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	run, err := ParseSharefinderRun(data)
+	run, err := parseSharefinderRun(data)
 	if err != nil {
 		t.Fatalf("XML output does not parse: %v", err)
 	}
 	return run, runErr
 }
 
-func findShare(t *testing.T, run *SharefinderRun, name string) Share {
+func findShare(t *testing.T, run *sharefinderRun, name string) Share {
 	t.Helper()
 	if len(run.Hosts) != 1 {
 		t.Fatalf("got %d hosts, want 1", len(run.Hosts))
@@ -122,20 +275,8 @@ func dirEntries(t *testing.T, dir string) []string {
 	return names
 }
 
-func TestHarness_ListsShares(t *testing.T) {
-	srv := smbtest.Start(t, smbtest.Config{User: testUser, Password: testPassword, Shares: labShares()})
-	run, err := scanXML(t, context.Background(), asUser(integrationOptions(srv.Port(), 5*time.Second), testPassword))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := findShare(t, run, "DATA"); got.Description != "Department data" {
-		t.Fatalf("DATA = %+v", got)
-	}
-	findShare(t, run, "PUBLIC")
-}
-
 func TestIntegration_Permissions(t *testing.T) {
-	srv := smbtest.Start(t, smbtest.Config{User: testUser, Password: testPassword, Shares: labShares()})
+	srv := startTestServer(t, testServerConfig{User: testUser, Password: testPassword, Shares: labShares()})
 	before := dirEntries(t, srv.Root("DATA"))
 
 	tests := []struct {
@@ -151,7 +292,7 @@ func TestIntegration_Permissions(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(string(tt.mode), func(t *testing.T) {
-			o := asUser(integrationOptions(srv.Port(), 5*time.Second), testPassword)
+			o := asUser(integrationOptions(srv.Port()), testPassword)
 			o.WriteCheck = tt.mode
 			run, err := scanXML(t, context.Background(), o)
 			if err != nil {
@@ -175,8 +316,8 @@ func TestIntegration_Permissions(t *testing.T) {
 }
 
 func TestIntegration_GuestFallbackRejected(t *testing.T) {
-	srv := smbtest.Start(t, smbtest.Config{User: testUser, Password: testPassword, AllowGuest: true, Shares: labShares()})
-	run, err := scanXML(t, context.Background(), asUser(integrationOptions(srv.Port(), 5*time.Second), "wrong password"))
+	srv := startTestServer(t, testServerConfig{User: testUser, Password: testPassword, AllowGuest: true, Shares: labShares()})
+	run, err := scanXML(t, context.Background(), asUser(integrationOptions(srv.Port()), "wrong password"))
 	if !errors.Is(err, ErrAuthLimitReached) || !errors.Is(err, ErrGuestFallback) {
 		t.Fatalf("Run error = %v, want the guard to stop on the guest fallback", err)
 	}
@@ -186,15 +327,15 @@ func TestIntegration_GuestFallbackRejected(t *testing.T) {
 }
 
 func TestIntegration_NullAndGuestSessionTypes(t *testing.T) {
-	srv := smbtest.Start(t, smbtest.Config{User: testUser, Password: testPassword, AllowGuest: true, AllowAnonymous: true, Shares: labShares()})
+	srv := startTestServer(t, testServerConfig{User: testUser, Password: testPassword, AllowGuest: true, AllowAnonymous: true, Shares: labShares()})
 	for _, tt := range []struct {
 		name string
 		opts *Options
 		want string
 	}{
-		{"null", asNull(integrationOptions(srv.Port(), 5*time.Second)), SessionNull},
-		{"guest", asGuest(integrationOptions(srv.Port(), 5*time.Second)), SessionGuest},
-		{"user", asUser(integrationOptions(srv.Port(), 5*time.Second), testPassword), SessionUser},
+		{"null", asNull(integrationOptions(srv.Port())), SessionNull},
+		{"guest", asGuest(integrationOptions(srv.Port())), SessionGuest},
+		{"user", asUser(integrationOptions(srv.Port()), testPassword), SessionUser},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			run, err := scanXML(t, context.Background(), tt.opts)
@@ -210,9 +351,9 @@ func TestIntegration_NullAndGuestSessionTypes(t *testing.T) {
 
 func TestIntegration_DepthLimit(t *testing.T) {
 	files := map[string]string{"l1/l2/l3/l4/l5/l6/l7/l8/bottom.txt": "x"}
-	srv := smbtest.Start(t, smbtest.Config{User: testUser, Password: testPassword,
-		Shares: []smbtest.Share{{Name: "DEEP", Files: files}}})
-	o := asUser(integrationOptions(srv.Port(), 5*time.Second), testPassword)
+	srv := startTestServer(t, testServerConfig{User: testUser, Password: testPassword,
+		Shares: []testShare{{Name: "DEEP", Files: files}}})
+	o := asUser(integrationOptions(srv.Port()), testPassword)
 	o.List, o.Recurse, o.Depth = true, true, 4 // the root and 3 levels below
 	run, err := scanXML(t, context.Background(), o)
 	if err != nil {
@@ -229,21 +370,9 @@ func TestIntegration_DepthLimit(t *testing.T) {
 	}
 }
 
-func TestIntegration_SilentListener(t *testing.T) {
-	port := smbtest.StartSilent(t)
-	o := asNull(integrationOptions(port, 500*time.Millisecond))
-	start := time.Now()
-	if _, err := NewSMBConnection(context.Background(), DNHost{IP: net.ParseIP("127.0.0.1")}, o); err == nil {
-		t.Fatal("a server that never answers must fail")
-	}
-	if elapsed := time.Since(start); elapsed > 3*time.Second {
-		t.Fatalf("gave up after %v, want under 3s", elapsed)
-	}
-}
-
 func TestIntegration_WrongPasswordSixConnections(t *testing.T) {
-	srv := smbtest.Start(t, smbtest.Config{User: testUser, Password: testPassword, Shares: labShares()})
-	o := asUser(integrationOptions(srv.Port(), 5*time.Second), "wrong password")
+	srv := startTestServer(t, testServerConfig{User: testUser, Password: testPassword, Shares: labShares()})
+	o := asUser(integrationOptions(srv.Port()), "wrong password")
 	var wg sync.WaitGroup
 	for i := 0; i < 6; i++ {
 		wg.Add(1)
@@ -272,9 +401,9 @@ func TestIntegration_CancelDuringRecursiveListing(t *testing.T) {
 			files[fmt.Sprintf("d%d/s%d/", i, j)] = ""
 		}
 	}
-	srv := smbtest.Start(t, smbtest.Config{User: testUser, Password: testPassword, Latency: 2 * time.Millisecond,
-		Shares: []smbtest.Share{{Name: "WIDE", Files: files}}})
-	o := asUser(integrationOptions(srv.Port(), 5*time.Second), testPassword)
+	srv := startTestServer(t, testServerConfig{User: testUser, Password: testPassword, Latency: 2 * time.Millisecond,
+		Shares: []testShare{{Name: "WIDE", Files: files}}})
+	o := asUser(integrationOptions(srv.Port()), testPassword)
 	o.List, o.Recurse = true, true
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -290,14 +419,14 @@ func TestIntegration_CancelDuringRecursiveListing(t *testing.T) {
 }
 
 func TestIntegration_JSONL(t *testing.T) {
-	srv := smbtest.Start(t, smbtest.Config{User: testUser, Password: testPassword, Shares: labShares()})
-	o := asUser(integrationOptions(srv.Port(), 5*time.Second), testPassword)
+	srv := startTestServer(t, testServerConfig{User: testUser, Password: testPassword, Shares: labShares()})
+	o := asUser(integrationOptions(srv.Port()), testPassword)
 	o.List = true
 	var buf bytes.Buffer
 	o.Sink = NewJSONLSink(&buf, ScanRecord{ScanID: NewScanID(), Identity: o.Identity()})
 
 	s := NewScanner(o, nil, time.Now(), 2)
-	if err := s.Run(context.Background(), TargetsFromList([]DNHost{{IP: net.ParseIP("127.0.0.1")}})); err != nil {
+	if err := s.Run(context.Background(), targetsFromList([]DNHost{{IP: net.ParseIP("127.0.0.1")}})); err != nil {
 		t.Fatal(err)
 	}
 	s.CloseOutputter()
@@ -341,15 +470,15 @@ func resumeFile(t *testing.T, done ...string) string {
 }
 
 // resumeRun continues the scan in path against srv and returns the file.
-func resumeRun(t *testing.T, srv *smbtest.Server, path string) string {
+func resumeRun(t *testing.T, srv *testServer, path string) string {
 	t.Helper()
-	o := asUser(integrationOptions(srv.Port(), 5*time.Second), testPassword)
+	o := asUser(integrationOptions(srv.Port()), testPassword)
 	o.List = true
 	r, err := LoadResume(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	f, err := o.Writer.CreateFile(path, true)
+	f, err := CreateOutputFile(path, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -357,7 +486,7 @@ func resumeRun(t *testing.T, srv *smbtest.Server, path string) string {
 
 	s := NewScanner(o, nil, time.Now(), 2)
 	s.StartOutputs()
-	if err := s.Run(context.Background(), TargetsFromList([]DNHost{{IP: net.ParseIP("127.0.0.1")}})); err != nil {
+	if err := s.Run(context.Background(), targetsFromList([]DNHost{{IP: net.ParseIP("127.0.0.1")}})); err != nil {
 		t.Fatal(err)
 	}
 	s.CloseOutputter()
@@ -372,16 +501,16 @@ func resumeRun(t *testing.T, srv *smbtest.Server, path string) string {
 // --resume: the shares that were not checked yet are checked by the resumed
 // scan, not taken for done.
 func TestIntegration_ResumeAfterCtrlCDuringChecks(t *testing.T) {
-	var shares []smbtest.Share
+	var shares []testShare
 	for i := range 20 {
-		shares = append(shares, smbtest.Share{Name: fmt.Sprintf("S%02d", i), Files: map[string]string{"a.txt": "a"}})
+		shares = append(shares, testShare{Name: fmt.Sprintf("S%02d", i), Files: map[string]string{"a.txt": "a"}})
 	}
 	// 10 ms a request: checking 20 shares takes more than a second
-	srv := smbtest.Start(t, smbtest.Config{User: testUser, Password: testPassword, Shares: shares, Latency: 10 * time.Millisecond})
+	srv := startTestServer(t, testServerConfig{User: testUser, Password: testPassword, Shares: shares, Latency: 10 * time.Millisecond})
 	path := filepath.Join(t.TempDir(), "scan.jsonl")
 
-	o := asUser(integrationOptions(srv.Port(), 5*time.Second), testPassword)
-	f, err := o.Writer.CreateFile(path, false)
+	o := asUser(integrationOptions(srv.Port()), testPassword)
+	f, err := CreateOutputFile(path, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -396,7 +525,7 @@ func TestIntegration_ResumeAfterCtrlCDuringChecks(t *testing.T) {
 		time.Sleep(300 * time.Millisecond)
 		cancel()
 	}()
-	_ = s.Run(ctx, TargetsFromList([]DNHost{{IP: net.ParseIP("127.0.0.1")}}))
+	_ = s.Run(ctx, targetsFromList([]DNHost{{IP: net.ParseIP("127.0.0.1")}}))
 	cancel()
 	s.Interrupted = true
 	s.CloseOutputter()
@@ -431,7 +560,7 @@ func TestIntegration_ResumeAfterCtrlCDuringChecks(t *testing.T) {
 }
 
 func TestIntegration_ResumeSkipsDoneHosts(t *testing.T) {
-	srv := smbtest.Start(t, smbtest.Config{User: testUser, Password: testPassword, Shares: labShares()})
+	srv := startTestServer(t, testServerConfig{User: testUser, Password: testPassword, Shares: labShares()})
 	resumeRun(t, srv, resumeFile(t, "DATA", "PUBLIC"))
 	if got := srv.LogonAttempts(); got != 0 {
 		t.Fatalf("a host done in the resumed scan must not be contacted, %d logons", got)
@@ -439,7 +568,7 @@ func TestIntegration_ResumeSkipsDoneHosts(t *testing.T) {
 }
 
 func TestIntegration_ResumeFinishesOpenShares(t *testing.T) {
-	srv := smbtest.Start(t, smbtest.Config{User: testUser, Password: testPassword, Shares: labShares()})
+	srv := startTestServer(t, testServerConfig{User: testUser, Password: testPassword, Shares: labShares()})
 	data := resumeRun(t, srv, resumeFile(t, "DATA"))
 
 	counts := map[string]int{}
@@ -475,8 +604,8 @@ func TestIntegration_SigningDialectAndRelayList(t *testing.T) {
 		{"null session, signing required", true, AuthNull},
 		{"null session, signing not required", false, AuthNull},
 	} {
-		srv := smbtest.Start(t, smbtest.Config{User: testUser, Password: testPassword, Shares: labShares(), SigningRequired: tc.required, AllowAnonymous: true})
-		o := integrationOptions(srv.Port(), 5*time.Second)
+		srv := startTestServer(t, testServerConfig{User: testUser, Password: testPassword, Shares: labShares(), SigningRequired: tc.required, AllowAnonymous: true})
+		o := integrationOptions(srv.Port())
 		if tc.mode == AuthUser {
 			o = asUser(o, testPassword)
 		} else {
@@ -488,7 +617,7 @@ func TestIntegration_SigningDialectAndRelayList(t *testing.T) {
 		o.OnNegotiated = relaySink.Negotiated
 
 		s := NewScanner(o, nil, time.Now(), 1)
-		if err := s.Run(context.Background(), TargetsFromList([]DNHost{{IP: net.ParseIP("127.0.0.1")}})); err != nil {
+		if err := s.Run(context.Background(), targetsFromList([]DNHost{{IP: net.ParseIP("127.0.0.1")}})); err != nil {
 			t.Fatal(err)
 		}
 		s.CloseOutputter()
@@ -514,8 +643,8 @@ func TestIntegration_SigningDialectAndRelayList(t *testing.T) {
 // The relay list comes from the negotiation: before any credentials work, a
 // host that refuses the null session is still a relay target.
 func TestIntegration_RelayListWithoutALogon(t *testing.T) {
-	srv := smbtest.Start(t, smbtest.Config{User: testUser, Password: testPassword, Shares: labShares()}) // no anonymous logons
-	o := integrationOptions(srv.Port(), 5*time.Second)
+	srv := startTestServer(t, testServerConfig{User: testUser, Password: testPassword, Shares: labShares()}) // no anonymous logons
+	o := integrationOptions(srv.Port())
 	o.NullSession, o.Mode = true, AuthNull
 	var relay bytes.Buffer
 	relaySink := NewRelaySink(&relay)
@@ -523,7 +652,7 @@ func TestIntegration_RelayListWithoutALogon(t *testing.T) {
 
 	s := NewScanner(o, nil, time.Now(), 1)
 	_ = captureLog(t, func() {
-		if err := s.Run(context.Background(), TargetsFromList([]DNHost{{IP: net.ParseIP("127.0.0.1")}})); err != nil {
+		if err := s.Run(context.Background(), targetsFromList([]DNHost{{IP: net.ParseIP("127.0.0.1")}})); err != nil {
 			t.Error(err)
 		}
 	})
@@ -539,13 +668,13 @@ func TestIntegration_RelayListWithoutALogon(t *testing.T) {
 // hunt knows a computer's operating system from LDAP, which names the
 // edition; it is shown when the registry cannot be read (no admin rights).
 func TestIntegration_LDAPOperatingSystem(t *testing.T) {
-	srv := smbtest.Start(t, smbtest.Config{User: testUser, Password: testPassword, Shares: labShares()})
-	o := asUser(integrationOptions(srv.Port(), 5*time.Second), testPassword)
+	srv := startTestServer(t, testServerConfig{User: testUser, Password: testPassword, Shares: labShares()})
+	o := asUser(integrationOptions(srv.Port()), testPassword)
 	var jsonl bytes.Buffer
 	o.Sink = NewJSONLSink(&jsonl, ScanRecord{ScanID: "01J"})
 	s := NewScanner(o, nil, time.Now(), 1)
 	target := DNHost{IP: net.ParseIP("127.0.0.1"), OS: "Windows Server 2022 Datacenter 10.0 (20348)"}
-	if err := s.Run(context.Background(), TargetsFromList([]DNHost{target})); err != nil {
+	if err := s.Run(context.Background(), targetsFromList([]DNHost{target})); err != nil {
 		t.Fatal(err)
 	}
 	for _, rec := range jsonLines(t, jsonl.String()) {
@@ -558,8 +687,8 @@ func TestIntegration_LDAPOperatingSystem(t *testing.T) {
 // The roadmap's done-when: one run prints DATA  null:R  guest:R  tester:RW,
 // what three separate runs gave.
 func TestIntegration_Matrix(t *testing.T) {
-	srv := smbtest.Start(t, smbtest.Config{User: testUser, Password: testPassword, Shares: labShares(), AllowGuest: true, AllowAnonymous: true})
-	o := integrationOptions(srv.Port(), 5*time.Second)
+	srv := startTestServer(t, testServerConfig{User: testUser, Password: testPassword, Shares: labShares(), AllowGuest: true, AllowAnonymous: true})
+	o := integrationOptions(srv.Port())
 	ids, err := BuildIdentities([]string{testUser}, []string{testPassword}, nil, nil, true, true, true, "")
 	if err != nil {
 		t.Fatal(err)
@@ -570,7 +699,7 @@ func TestIntegration_Matrix(t *testing.T) {
 
 	s := NewScanner(o, nil, time.Now(), 1)
 	out := captureLog(t, func() {
-		if err := s.Run(context.Background(), TargetsFromList([]DNHost{{IP: net.ParseIP("127.0.0.1")}})); err != nil {
+		if err := s.Run(context.Background(), targetsFromList([]DNHost{{IP: net.ParseIP("127.0.0.1")}})); err != nil {
 			t.Error(err)
 		}
 	})
@@ -601,8 +730,8 @@ func TestIntegration_Matrix(t *testing.T) {
 // A wrong password stops the scan: the host's checks are cut short, and the
 // matrix must not print the cut-short checks as "no access".
 func TestIntegration_MatrixStoppedPrintsNoCells(t *testing.T) {
-	srv := smbtest.Start(t, smbtest.Config{User: testUser, Password: testPassword, Shares: labShares(), AllowAnonymous: true})
-	o := integrationOptions(srv.Port(), 5*time.Second)
+	srv := startTestServer(t, testServerConfig{User: testUser, Password: testPassword, Shares: labShares(), AllowAnonymous: true})
+	o := integrationOptions(srv.Port())
 	ids, err := BuildIdentities([]string{testUser}, []string{"wrong"}, nil, nil, true, true, false, "")
 	if err != nil {
 		t.Fatal(err)
@@ -612,7 +741,7 @@ func TestIntegration_MatrixStoppedPrintsNoCells(t *testing.T) {
 	s := NewScanner(o, nil, time.Now(), 1)
 	var runErr error
 	out := captureLog(t, func() {
-		runErr = s.Run(context.Background(), TargetsFromList([]DNHost{{IP: net.ParseIP("127.0.0.1")}}))
+		runErr = s.Run(context.Background(), targetsFromList([]DNHost{{IP: net.ParseIP("127.0.0.1")}}))
 	})
 	if !errors.Is(runErr, ErrAuthLimitReached) {
 		t.Fatalf("run = %v, want the lockout guard to stop it", runErr)
@@ -656,8 +785,8 @@ func refuseAfter(t *testing.T, port, n int) int {
 // A host that answered the first identities stays in the matrix when a
 // later identity cannot connect: that identity's cells are x.
 func TestIntegration_MatrixLateConnectFailure(t *testing.T) {
-	srv := smbtest.Start(t, smbtest.Config{User: testUser, Password: testPassword, Shares: labShares(), AllowGuest: true, AllowAnonymous: true})
-	o := integrationOptions(refuseAfter(t, srv.Port(), 2), 5*time.Second)
+	srv := startTestServer(t, testServerConfig{User: testUser, Password: testPassword, Shares: labShares(), AllowGuest: true, AllowAnonymous: true})
+	o := integrationOptions(refuseAfter(t, srv.Port(), 2))
 	ids, err := BuildIdentities([]string{testUser}, []string{testPassword}, nil, nil, true, true, true, "")
 	if err != nil {
 		t.Fatal(err)
@@ -665,7 +794,7 @@ func TestIntegration_MatrixLateConnectFailure(t *testing.T) {
 	o.Matrix, o.Sink = ids, MultiSink{}
 	s := NewScanner(o, nil, time.Now(), 1)
 	out := captureLog(t, func() {
-		if err := s.Run(context.Background(), TargetsFromList([]DNHost{{IP: net.ParseIP("127.0.0.1")}})); err != nil {
+		if err := s.Run(context.Background(), targetsFromList([]DNHost{{IP: net.ParseIP("127.0.0.1")}})); err != nil {
 			t.Error(err)
 		}
 	})
@@ -681,15 +810,15 @@ func TestIntegration_MatrixLateConnectFailure(t *testing.T) {
 // nothing when the tree is connected), so the probe's own disconnect finds
 // none: that is not an error worth a --debug line per share (seen on GOAD).
 func TestIntegration_NoSpuriousTreeDisconnectErrors(t *testing.T) {
-	srv := smbtest.Start(t, smbtest.Config{User: testUser, Password: testPassword, Shares: labShares()})
-	o := asUser(integrationOptions(srv.Port(), 5*time.Second), testPassword)
+	srv := startTestServer(t, testServerConfig{User: testUser, Password: testPassword, Shares: labShares()})
+	o := asUser(integrationOptions(srv.Port()), testPassword)
 	o.Sink = MultiSink{}
 	prev := logger.Log.Debug
 	logger.Log.Debug = true
 	defer func() { logger.Log.Debug = prev }()
 	s := NewScanner(o, nil, time.Now(), 1)
 	out := captureLog(t, func() {
-		if err := s.Run(context.Background(), TargetsFromList([]DNHost{{IP: net.ParseIP("127.0.0.1")}})); err != nil {
+		if err := s.Run(context.Background(), targetsFromList([]DNHost{{IP: net.ParseIP("127.0.0.1")}})); err != nil {
 			t.Error(err)
 		}
 	})
@@ -700,12 +829,12 @@ func TestIntegration_NoSpuriousTreeDisconnectErrors(t *testing.T) {
 
 func TestIntegration_TwoSharesTwoConns(t *testing.T) {
 	for _, tc := range []struct{ conns, logons int }{{2, 2}, {1, 1}} {
-		srv := smbtest.Start(t, smbtest.Config{User: testUser, Password: testPassword, Shares: labShares()})
-		o := asUser(integrationOptions(srv.Port(), 5*time.Second), testPassword)
+		srv := startTestServer(t, testServerConfig{User: testUser, Password: testPassword, Shares: labShares()})
+		o := asUser(integrationOptions(srv.Port()), testPassword)
 		o.List, o.Recurse, o.Sink, o.MaxConnsPerHost = true, true, MultiSink{}, tc.conns
 
 		s := NewScanner(o, nil, time.Now(), 2)
-		if err := s.Run(context.Background(), TargetsFromList([]DNHost{{IP: net.ParseIP("127.0.0.1")}})); err != nil {
+		if err := s.Run(context.Background(), targetsFromList([]DNHost{{IP: net.ParseIP("127.0.0.1")}})); err != nil {
 			t.Fatal(err)
 		}
 		if got := srv.LogonAttempts(); got != tc.logons {
@@ -718,14 +847,14 @@ func TestIntegration_TwoSharesTwoConns(t *testing.T) {
 }
 
 func TestIntegration_DiscoverySweep(t *testing.T) {
-	srv := smbtest.Start(t, smbtest.Config{User: testUser, Password: testPassword, Shares: labShares()})
-	o := asUser(integrationOptions(srv.Port(), 5*time.Second), testPassword)
+	srv := startTestServer(t, testServerConfig{User: testUser, Password: testPassword, Shares: labShares()})
+	o := asUser(integrationOptions(srv.Port()), testPassword)
 	o.Sink = MultiSink{}
 	o.Discovery = SweepConfig{Enabled: true, Threads: 50, Timeout: 500 * time.Millisecond}
 
 	s := NewScanner(o, nil, time.Now(), 2)
 	targets := []DNHost{{IP: net.ParseIP("192.0.2.1")}, {IP: net.ParseIP("127.0.0.1")}, {IP: net.ParseIP("203.0.113.9")}}
-	if err := s.Run(context.Background(), TargetsFromList(targets)); err != nil {
+	if err := s.Run(context.Background(), targetsFromList(targets)); err != nil {
 		t.Fatal(err)
 	}
 	if got, want := s.Stats.SummaryLine(), "Summary: 3 targets, 1 reachable, 1 authenticated, 0 failed"; got != want {
@@ -740,12 +869,12 @@ func TestIntegration_DiscoverySweep(t *testing.T) {
 }
 
 func TestIntegration_ProgressCounts(t *testing.T) {
-	srv := smbtest.Start(t, smbtest.Config{User: testUser, Password: testPassword, Shares: labShares()})
-	o := asUser(integrationOptions(srv.Port(), 5*time.Second), testPassword)
+	srv := startTestServer(t, testServerConfig{User: testUser, Password: testPassword, Shares: labShares()})
+	o := asUser(integrationOptions(srv.Port()), testPassword)
 	o.List, o.Recurse, o.Sink = true, true, MultiSink{}
 
 	s := NewScanner(o, nil, time.Now(), 2)
-	if err := s.Run(context.Background(), TargetsFromList([]DNHost{{IP: net.ParseIP("127.0.0.1")}})); err != nil {
+	if err := s.Run(context.Background(), targetsFromList([]DNHost{{IP: net.ParseIP("127.0.0.1")}})); err != nil {
 		t.Fatal(err)
 	}
 	// DATA holds readme.txt and IT/web.config, PUBLIC holds notice.txt
@@ -758,13 +887,13 @@ func TestIntegration_ProgressCounts(t *testing.T) {
 // name a server reports for itself may resolve to another host (a cloned VM,
 // a lying server), which a content scanner fed the UNC list would then hit.
 func TestIntegration_UNCNamesTheScannedAddress(t *testing.T) {
-	srv := smbtest.Start(t, smbtest.Config{User: testUser, Password: testPassword, Shares: labShares(), DNSName: "fs01.corp.local"})
-	o := asUser(integrationOptions(srv.Port(), 5*time.Second), testPassword)
+	srv := startTestServer(t, testServerConfig{User: testUser, Password: testPassword, Shares: labShares(), DNSName: "fs01.corp.local"})
+	o := asUser(integrationOptions(srv.Port()), testPassword)
 	var buf bytes.Buffer
 	o.Sink = NewUNCSink(&buf)
 
 	s := NewScanner(o, nil, time.Now(), 2)
-	if err := s.Run(context.Background(), TargetsFromList([]DNHost{{IP: net.ParseIP("127.0.0.1")}})); err != nil {
+	if err := s.Run(context.Background(), targetsFromList([]DNHost{{IP: net.ParseIP("127.0.0.1")}})); err != nil {
 		t.Fatal(err)
 	}
 	s.CloseOutputter()
@@ -777,25 +906,25 @@ func TestIntegration_UNCNamesTheScannedAddress(t *testing.T) {
 }
 
 func TestIntegration_OutputFormats(t *testing.T) {
-	srv := smbtest.Start(t, smbtest.Config{User: testUser, Password: testPassword, Shares: labShares()})
+	srv := startTestServer(t, testServerConfig{User: testUser, Password: testPassword, Shares: labShares()})
 	dir := t.TempDir()
 	// --output-html without --output-json renders from a temporary JSONL file
 	tmp := t.TempDir()
 	t.Setenv("TMPDIR", tmp)
-	o := asUser(integrationOptions(srv.Port(), 5*time.Second), testPassword)
+	o := asUser(integrationOptions(srv.Port()), testPassword)
 	o.List = true
 	txtPath := filepath.Join(dir, "out.txt")
-	txt, err := o.Writer.CreateFile(txtPath, false)
+	txt, err := CreateOutputFile(txtPath, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	o.FileTXT, o.OutputRawFileName = txt, txtPath
+	o.FileTXT = txt
 	o.OutputHTML, o.OutputHTMLFileName = true, filepath.Join(dir, "out.html")
 	csvPath, uncFile := filepath.Join(dir, "out.csv"), filepath.Join(dir, "out.unc.txt")
-	if o.FileCSV, err = o.Writer.CreateFile(csvPath, false); err != nil {
+	if o.FileCSV, err = CreateOutputFile(csvPath, false); err != nil {
 		t.Fatal(err)
 	}
-	if o.FileUNC, err = o.Writer.CreateFile(uncFile, false); err != nil {
+	if o.FileUNC, err = CreateOutputFile(uncFile, false); err != nil {
 		t.Fatal(err)
 	}
 

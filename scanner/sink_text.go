@@ -40,7 +40,7 @@ func (t *textSink) emit(block string) {
 func (t *textSink) HostEnumerated(h *Host) {
 	block := SprintHostLine(*h)
 	if len(h.Shares) > 0 {
-		block += SprintHost(*h, nil)
+		block += SprintHost(*h)
 	}
 	t.emit(block)
 }

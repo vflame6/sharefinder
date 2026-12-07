@@ -35,7 +35,6 @@ func silentScanner(t *testing.T, threads int, ioTimeout time.Duration) *Scanner 
 		NullSession: true,
 		SmbPort:     port,
 		Timeout:     time.Second,
-		Writer:      NewOutputWriter(),
 	}
 	return NewScanner(opts, nil, time.Now(), threads)
 }
@@ -114,6 +113,20 @@ func TestRun_ProducerErrorStopsRun(t *testing.T) {
 	}
 }
 
+// targetsFromList returns a Producer that sends hosts in order.
+func targetsFromList(hosts []DNHost) Producer {
+	return func(ctx context.Context, out chan<- DNHost) error {
+		for _, h := range hosts {
+			select {
+			case <-ctx.Done():
+				return context.Cause(ctx)
+			case out <- h:
+			}
+		}
+		return nil
+	}
+}
+
 // captureLog returns everything the logger printed, results and messages,
 // while fn ran.
 func captureLog(t *testing.T, fn func()) string {
@@ -128,15 +141,14 @@ func captureLog(t *testing.T, fn func()) string {
 
 func TestCloseOutputter_Idempotent(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "out.xml")
-	writer := NewOutputWriter()
-	f, err := writer.CreateFile(path, false)
+	f, err := CreateOutputFile(path, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := writer.WriteXMLHeader("test", []string{"null", "10.0.0.1"}, time.Now(), f); err != nil {
+	if err := WriteXMLHeader("test", []string{"null", "10.0.0.1"}, time.Now(), f); err != nil {
 		t.Fatal(err)
 	}
-	s := NewScanner(&Options{FileXML: f, OutputXMLFileName: path, Writer: writer}, nil, time.Now(), 1)
+	s := NewScanner(&Options{FileXML: f}, nil, time.Now(), 1)
 
 	s.CloseOutputter()
 	if out := captureLog(t, s.CloseOutputter); out != "" {
@@ -150,22 +162,21 @@ func TestCloseOutputter_Idempotent(t *testing.T) {
 	if n := strings.Count(string(data), "</SharefinderRun>"); n != 1 {
 		t.Fatalf("found %d closing tags, want 1", n)
 	}
-	if _, err := ParseSharefinderRun(data); err != nil {
+	if _, err := parseSharefinderRun(data); err != nil {
 		t.Fatalf("XML does not parse: %v", err)
 	}
 }
 
 func TestCloseOutputter_DefaultsTimeEnd(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "out.xml")
-	writer := NewOutputWriter()
-	f, err := writer.CreateFile(path, false)
+	f, err := CreateOutputFile(path, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := writer.WriteXMLHeader("test", nil, time.Now(), f); err != nil {
+	if err := WriteXMLHeader("test", nil, time.Now(), f); err != nil {
 		t.Fatal(err)
 	}
-	s := NewScanner(&Options{FileXML: f, OutputXMLFileName: path, Writer: writer}, nil, time.Now(), 1)
+	s := NewScanner(&Options{FileXML: f}, nil, time.Now(), 1)
 
 	s.CloseOutputter()
 
@@ -173,7 +184,7 @@ func TestCloseOutputter_DefaultsTimeEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	run, err := ParseSharefinderRun(data)
+	run, err := parseSharefinderRun(data)
 	if err != nil {
 		t.Fatal(err)
 	}

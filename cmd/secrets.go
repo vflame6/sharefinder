@@ -7,8 +7,10 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
+	"github.com/vflame6/sharefinder/scanner"
 	"golang.org/x/term"
 )
 
@@ -29,30 +31,76 @@ func parseAESKey(hexKey string) ([]byte, error) {
 	return key, nil
 }
 
+// Mistakes in the Kerberos flags, which auth, hunt and matrix refuse alike.
+var (
+	errAESKeyWithoutKerberos     = errors.New("--aes-key is a Kerberos key: add -k")
+	errKerberosWithoutDCHostname = errors.New("--kerberos can't be used without --dc-hostname")
+)
+
 // kerberosKey parses --aes-key, which only Kerberos (-k) uses.
 func kerberosKey(aesKey string, kerberos bool) ([]byte, error) {
 	if aesKey == "" {
 		return nil, nil
 	}
 	if !kerberos {
-		return nil, errors.New("--aes-key is a Kerberos key: add -k")
+		return nil, errAESKeyWithoutKerberos
 	}
 	return parseAESKey(aesKey)
+}
+
+// setCredentials validates the account flags of auth and hunt and sets them
+// on o: the account as DOMAIN\username, or a local account's name with
+// localAuth; its password or NTLM hash, an empty password when neither is
+// given; and for Kerberos, an AES key and the name of the domain controller.
+func setCredentials(o *scanner.Options, username, password, hash, aesKey string, localAuth, kerberos bool, dcHostname string) error {
+	if password != "" && hash != "" {
+		return errors.New("--password can't be used with --hashes")
+	}
+
+	domain, name := "", username
+	if !localAuth {
+		parts := strings.Split(username, "\\")
+		if len(parts) != 2 {
+			return errors.New("invalid username. Try DOMAIN\\username")
+		}
+		domain, name = parts[0], parts[1]
+	}
+
+	var hashBytes []byte
+	if hash != "" {
+		var err error
+		if hashBytes, err = hex.DecodeString(hash); err != nil {
+			return fmt.Errorf("--hashes is not hex: %w", err)
+		}
+	}
+
+	aesBytes, err := kerberosKey(aesKey, kerberos)
+	if err != nil {
+		return err
+	}
+	if kerberos && dcHostname == "" {
+		return errKerberosWithoutDCHostname
+	}
+
+	o.Domain, o.Username, o.LocalAuth = domain, name, localAuth
+	o.Password, o.Hash, o.HashBytes = password, hash, hashBytes
+	o.Kerberos, o.AESKey, o.DCHostname = kerberos, aesBytes, dcHostname
+	return nil
 }
 
 // secretSource is where a password can come from besides -p.
 type secretSource struct {
 	getenv func(string) string
-	isTTY  func() bool                        // there is a terminal to ask
-	prompt func(label string) (string, error) // reads a password without echo
+	isTTY  func() bool            // there is a terminal to ask
+	prompt func() (string, error) // asks for a password and reads it without echo
 }
 
-// terminalSecrets prompts on w and reads the password with read.
-func terminalSecrets(w io.Writer, isTTY func() bool, read func() ([]byte, error)) secretSource {
+// terminalSecrets prompts with label on w and reads the password with read.
+func terminalSecrets(w io.Writer, label string, isTTY func() bool, read func() ([]byte, error)) secretSource {
 	return secretSource{
 		getenv: os.Getenv,
 		isTTY:  isTTY,
-		prompt: func(label string) (string, error) {
+		prompt: func() (string, error) {
 			fmt.Fprint(w, label)
 			password, err := read()
 			fmt.Fprintln(w) // the Enter key is not echoed
@@ -97,7 +145,7 @@ func resolvePassword(flagValue string, flagSet bool, hash, aesKey string, kerber
 		// on every unattended run (cron, sudo dropping the variable, ssh)
 		return "", fmt.Errorf("no password: give -p, -H, --aes-key or %s, or run on a terminal to be asked (-p '' tests an empty password)", PasswordEnv)
 	}
-	password, err := src.prompt("Password: ")
+	password, err := src.prompt()
 	if err != nil {
 		return "", fmt.Errorf("reading the password: %w", err)
 	}
@@ -128,8 +176,6 @@ func Password(username, flagValue string, flagSet bool, hash, aesKey string, ker
 		}
 		return interruptibleRead(func() ([]byte, error) { return term.ReadPassword(fd) }, restore, interrupt, os.Exit)
 	}
-	src := terminalSecrets(out, func() bool { return term.IsTerminal(fd) }, read)
-	label := src.prompt
-	src.prompt = func(string) (string, error) { return label(fmt.Sprintf("Password for %s: ", username)) }
+	src := terminalSecrets(out, fmt.Sprintf("Password for %s: ", username), func() bool { return term.IsTerminal(fd) }, read)
 	return resolvePassword(flagValue, flagSet, hash, aesKey, kerberos, src)
 }

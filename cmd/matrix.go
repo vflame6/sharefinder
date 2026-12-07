@@ -18,9 +18,6 @@ type MatrixConfig struct {
 	DCIP       net.IP
 }
 
-// Identities are what the matrix command tests.
-type Identities = []scanner.Identity
-
 // MatrixIdentities builds the identities of the matrix command from its
 // flags. One account given without a secret gets SHAREFINDER_PASSWORD or a
 // prompt, as in auth.
@@ -48,7 +45,7 @@ func ExecuteMatrix(ctx context.Context, s *scanner.Scanner, target string, ids [
 		return errors.New("--resume continues scans of one identity: it cannot be combined with matrix")
 	}
 	if k.Kerberos && k.DCHostname == "" {
-		return errors.New("--kerberos can't be used without --dc-hostname")
+		return errKerberosWithoutDCHostname
 	}
 	s.Options.Kerberos, s.Options.DCHostname = k.Kerberos, k.DCHostname
 	if k.DCIP != nil {
@@ -59,7 +56,7 @@ func ExecuteMatrix(ctx context.Context, s *scanner.Scanner, target string, ids [
 			continue
 		}
 		if len(ids[i].AESKey) > 0 && !s.Options.Kerberos {
-			return errors.New("--aes-key is a Kerberos key: add -k")
+			return errAESKeyWithoutKerberos
 		}
 		ids[i].Guard = scanner.NewAuthGuard(s.Options.AuthGuard.Max())
 	}

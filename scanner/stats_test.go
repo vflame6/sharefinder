@@ -94,10 +94,10 @@ func TestRun_NegotiationFailureIsReported(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	o := &Options{Dialer: d, Timeout: time.Second, SmbPort: ln.Addr().(*net.TCPAddr).Port, NullSession: true, Mode: AuthNull, Writer: NewOutputWriter()}
+	o := &Options{Dialer: d, Timeout: time.Second, SmbPort: ln.Addr().(*net.TCPAddr).Port, NullSession: true, Mode: AuthNull}
 	s := NewScanner(o, nil, time.Now(), 1)
 	out := captureLog(t, func() {
-		if err := s.Run(context.Background(), TargetsFromList([]DNHost{{IP: net.ParseIP("127.0.0.1")}})); err != nil {
+		if err := s.Run(context.Background(), targetsFromList([]DNHost{{IP: net.ParseIP("127.0.0.1")}})); err != nil {
 			t.Error(err)
 		}
 	})
@@ -114,14 +114,14 @@ func TestRun_UnreachableTargetsAreQuiet(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	o := &Options{Dialer: d, Timeout: 300 * time.Millisecond, SmbPort: 445, NullSession: true, Mode: AuthNull, Writer: NewOutputWriter()}
+	o := &Options{Dialer: d, Timeout: 300 * time.Millisecond, SmbPort: 445, NullSession: true, Mode: AuthNull}
 	s := NewScanner(o, nil, time.Now(), 8)
 	var targets []DNHost
 	for i := 1; i <= 8; i++ {
 		targets = append(targets, DNHost{IP: net.ParseIP(fmt.Sprintf("192.0.2.%d", i))}) // TEST-NET-1: never answers
 	}
 	out := captureLog(t, func() {
-		if err := s.Run(context.Background(), TargetsFromList(targets)); err != nil {
+		if err := s.Run(context.Background(), targetsFromList(targets)); err != nil {
 			t.Error(err)
 		}
 	})

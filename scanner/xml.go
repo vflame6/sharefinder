@@ -7,21 +7,6 @@ import (
 	"time"
 )
 
-type Timestamp struct {
-	Time          time.Time `xml:"time,attr"`
-	FormattedTime string    `xml:"formatted_time,attr"`
-}
-
-// SharefinderRun contains all data for a single scan
-type SharefinderRun struct {
-	Version            string    `xml:"version,attr"`
-	Command            string    `xml:"command,attr"`
-	TimeStart          time.Time `xml:"time_start,attr"`
-	FormattedTimeStart string    `xml:"formatted_time_start,attr"`
-	Hosts              []Host    `xml:"hosts>host"`
-	TimeEnd            Timestamp `xml:"time_end"`
-}
-
 type Host struct {
 	XMLName  xml.Name  `xml:"host"`
 	Time     time.Time `xml:"time,attr"`
@@ -62,7 +47,6 @@ type Share struct {
 	Directories []Directory `xml:"directory"`
 	Files       []File      `xml:"file"`
 
-	TypeID    uint32 `xml:"-"`
 	ShareType string `xml:"-"` // disk, printer, device or ipc
 	Listed    bool   `xml:"-"` // a listing was attempted
 	FileCount int64  `xml:"-"`
@@ -91,13 +75,6 @@ func escapeXML(input string) string {
 	var buffer bytes.Buffer
 	_ = xml.EscapeText(&buffer, []byte(input))
 	return buffer.String()
-}
-
-// ParseSharefinderRun takes a byte array of nmap xml data and unmarshalls it into SharefinderRun struct.
-func ParseSharefinderRun(content []byte) (*SharefinderRun, error) {
-	r := &SharefinderRun{}
-	err := xml.Unmarshal(content, r)
-	return r, err
 }
 
 func NewFile(filetype, filename, parent string, size uint64, lastModified time.Time) *File {

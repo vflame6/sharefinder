@@ -85,16 +85,16 @@ const (
 // falls back to another method. Over plain LDAP a password goes into an NTLM
 // bind, which does not send it; a simple bind, which sends it in clear text,
 // is used there only when AllowPlaintext is set.
-func chooseBind(o LDAPOptions, t ldapTransport) (bindMethod, error) {
+func chooseBind(o LDAPOptions, t ldapTransport) bindMethod {
 	switch {
 	case o.Kerberos:
-		return bindGSSAPI, nil
+		return bindGSSAPI
 	case o.Hash != "":
-		return bindNTLMHash, nil
+		return bindNTLMHash
 	case t == transportPlain && !o.AllowPlaintext:
-		return bindNTLMPassword, nil
+		return bindNTLMPassword
 	default:
-		return bindSimple, nil
+		return bindSimple
 	}
 }
 
@@ -108,11 +108,7 @@ type ldapBinder interface {
 
 // bindLDAP performs exactly the bind chooseBind selects.
 func bindLDAP(b ldapBinder, o LDAPOptions, t ldapTransport, gss ldap.GSSAPIClient) error {
-	method, err := chooseBind(o, t)
-	if err != nil {
-		return err
-	}
-	switch method {
+	switch chooseBind(o, t) {
 	case bindGSSAPI:
 		// SPN must be host-based ldap/<fqdn>
 		spn := "ldap/" + strings.ToLower(o.DCHostname)
@@ -219,7 +215,7 @@ func dialLDAP(ctx context.Context, o LDAPOptions) (*ldap.Conn, ldapTransport, er
 
 	// plain LDAP: a password goes into an NTLM bind unless a simple bind was
 	// explicitly allowed
-	if method, _ := chooseBind(o, transportPlain); method == bindSimple {
+	if chooseBind(o, transportPlain) == bindSimple {
 		logger.Warnf("Failed to set up STARTTLS on %s; trying plain LDAP with a simple bind, which sends the password in clear text (--allow-plaintext-ldap)", ldapAddr)
 	} else {
 		logger.Warnf("Failed to set up STARTTLS on %s, trying plain LDAP without sending the password", ldapAddr)
@@ -237,7 +233,7 @@ func dialLDAP(ctx context.Context, o LDAPOptions) (*ldap.Conn, ldapTransport, er
 // password. Its KDC exchanges go through --proxy when one is set.
 func newGSSAPIClient(o LDAPOptions) (*gssapiClient, error) {
 	if o.DCHostname == "" {
-		return nil, fmt.Errorf("dcHostname is required for Kerberos (used as KDC and SPN host)")
+		return nil, errors.New("dcHostname is required for Kerberos (used as KDC and SPN host)")
 	}
 
 	// build krb5 config in memory — no temp files
@@ -259,7 +255,7 @@ func newGSSAPIClient(o LDAPOptions) (*gssapiClient, error) {
 	var krb *client.Client
 	if len(o.AESKey) > 0 {
 		krb, err = client.NewWithKey(o.Username, realm, o.AESKey, krb5Conf, settings...)
-	} else if ccachePath, ccErr := ccachePathFromEnv(); ccErr == nil {
+	} else if ccachePath := ccachePathFromEnv(); ccachePath != "" {
 		ccache, err := credentials.LoadCCache(ccachePath)
 		if err != nil {
 			return nil, fmt.Errorf("gssapi: load ccache file: %w", err)
@@ -277,7 +273,7 @@ func newGSSAPIClient(o LDAPOptions) (*gssapiClient, error) {
 	} else if o.Password != "" {
 		krb, err = client.NewWithPassword(o.Username, realm, o.Password, krb5Conf, settings...)
 	} else {
-		return nil, fmt.Errorf("kerberos requires --aes-key, a KRB5CCNAME ccache or a password")
+		return nil, errors.New("kerberos requires --aes-key, a KRB5CCNAME ccache or a password")
 	}
 	if err != nil {
 		return nil, fmt.Errorf("gssapi: %w", err)
@@ -306,8 +302,8 @@ func (c *LDAPConnection) Close() error {
 // the variable as a bare path, so with the prefix, a common way to name a
 // ticket cache, every SMB logon would go without the tickets.
 func NormalizeKRB5CCName() {
-	if cc := os.Getenv("KRB5CCNAME"); strings.HasPrefix(cc, "FILE:") {
-		_ = os.Setenv("KRB5CCNAME", strings.TrimPrefix(cc, "FILE:"))
+	if strings.HasPrefix(os.Getenv("KRB5CCNAME"), "FILE:") {
+		_ = os.Setenv("KRB5CCNAME", ccachePathFromEnv())
 	}
 }
 
@@ -323,16 +319,11 @@ func cachedTickets(cc *credentials.CCache) string {
 	return "tickets for " + strings.Join(spns, ", ")
 }
 
-func ccachePathFromEnv() (string, error) {
-	cc := os.Getenv("KRB5CCNAME")
-	if cc == "" {
-		return "", fmt.Errorf("KRB5CCNAME not set; a Kerberos ccache is required for GSSAPI bind")
-	}
-	if strings.HasPrefix(cc, "FILE:") {
-		return strings.TrimPrefix(cc, "FILE:"), nil
-	}
-	// If it's a bare path, just return it. Other schemes (DIR:, KEYRING:, API:) are not handled here.
-	return cc, nil
+// ccachePathFromEnv returns the ticket cache KRB5CCNAME names, as a bare path
+// or with the FILE: prefix; "" when the variable is not set. Other schemes
+// (DIR:, KEYRING:, API:) are not handled.
+func ccachePathFromEnv() string {
+	return strings.TrimPrefix(os.Getenv("KRB5CCNAME"), "FILE:")
 }
 
 // newKrb5Config builds a minimal krb5 config in memory for the given AD realm
@@ -378,7 +369,7 @@ func (conn *LDAPConnection) SearchComputers(baseDN, filter string) (*ldap.Search
 		0,
 		false,
 		filter,
-		[]string{"dNSHostName", "operatingSystem", "operatingSystemVersion", "lastLogonTimestamp", "userAccountControl"},
+		[]string{"dNSHostName", "operatingSystem", "operatingSystemVersion"},
 		nil,
 	)
 	sr, err := conn.connection.SearchWithPaging(searchRequest, math.MaxInt32)
@@ -442,12 +433,12 @@ func (conn *LDAPConnection) SearchForestDomains() ([]DomainPartition, error) {
 		return nil, err
 	}
 	if len(rootDSEResult.Entries) == 0 {
-		return nil, fmt.Errorf("empty rootDSE response")
+		return nil, errors.New("empty rootDSE response")
 	}
 
 	configNC := rootDSEResult.Entries[0].GetAttributeValue("configurationNamingContext")
 	if configNC == "" {
-		return nil, fmt.Errorf("configurationNamingContext not found")
+		return nil, errors.New("configurationNamingContext not found")
 	}
 
 	searchRequest := ldap.NewSearchRequest(
@@ -486,7 +477,7 @@ func extractDomainPartitions(entries []*ldap.Entry) ([]DomainPartition, error) {
 	}
 
 	if len(results) == 0 {
-		return nil, fmt.Errorf("no forest domains found")
+		return nil, errors.New("no forest domains found")
 	}
 
 	return results, nil

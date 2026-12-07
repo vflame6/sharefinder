@@ -125,6 +125,16 @@ func (d *dialRecorder) DialContext(ctx context.Context, network, address string)
 	return conn, err
 }
 
+// dialectLabel names a negotiated SMB2 dialect: 2.0.2, 2.1, 3.0, 3.0.2 or
+// 3.1.1, or "" when unknown.
+func dialectLabel(d uint16) string {
+	switch d {
+	case smb.DialectSmb_2_0_2, smb.DialectSmb_2_1, smb.DialectSmb_3_0, smb.DialectSmb_3_0_2, smb.DialectSmb_3_1_1:
+		return smb.DialectString(d)
+	}
+	return ""
+}
+
 // GetSMBOptions builds the go-smb options for host from the scanner options.
 // Every connection goes through o.Dialer so that it carries the I/O timeout
 // and can be closed when the scan is cancelled.
@@ -292,7 +302,7 @@ func (conn *Connection) CheckLocalAdmin() (bool, error) {
 func (conn *Connection) DetectWindowsVersion(fallback string) (string, error) {
 	share := "IPC$"
 	if err := conn.session.TreeConnect(share); err != nil {
-		return buildWindowsVersionString("", "", "", "", "", 0, fallback), err
+		return "", err
 	}
 	defer func() {
 		conn.disconnectTree(share)
@@ -300,7 +310,7 @@ func (conn *Connection) DetectWindowsVersion(fallback string) (string, error) {
 
 	f, err := conn.session.OpenFile(share, msrrp.MSRRPPipe)
 	if err != nil {
-		return buildWindowsVersionString("", "", "", "", "", 0, fallback), err
+		return "", err
 	}
 	defer func() {
 		logCloseError("failed to close winreg pipe", f.CloseFile())
@@ -308,17 +318,17 @@ func (conn *Connection) DetectWindowsVersion(fallback string) (string, error) {
 
 	transport, err := smbtransport.NewSMBTransport(f)
 	if err != nil {
-		return buildWindowsVersionString("", "", "", "", "", 0, fallback), err
+		return "", err
 	}
 	bind, err := dcerpc.Bind(transport, msrrp.MSRRPUuid, msrrp.MSRRPMajorVersion, msrrp.MSRRPMinorVersion, dcerpc.MSRPCUuidNdr)
 	if err != nil {
-		return buildWindowsVersionString("", "", "", "", "", 0, fallback), err
+		return "", err
 	}
 
 	rpccon := msrrp.NewRPCCon(bind)
 	hklm, err := rpccon.OpenBaseKey(msrrp.HKEYLocalMachine)
 	if err != nil {
-		return buildWindowsVersionString("", "", "", "", "", 0, fallback), err
+		return "", err
 	}
 	defer func() {
 		logCloseError("failed to close hklm key handle", rpccon.CloseKeyHandle(hklm))
@@ -326,7 +336,7 @@ func (conn *Connection) DetectWindowsVersion(fallback string) (string, error) {
 
 	currentVersionKey, err := rpccon.OpenSubKey(hklm, `SOFTWARE\Microsoft\Windows NT\CurrentVersion`)
 	if err != nil {
-		return buildWindowsVersionString("", "", "", "", "", 0, fallback), err
+		return "", err
 	}
 	defer func() {
 		logCloseError("failed to close current version key handle", rpccon.CloseKeyHandle(currentVersionKey))
