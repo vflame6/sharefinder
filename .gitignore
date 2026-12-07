@@ -26,13 +26,12 @@ go.work.sum
 
 .idea
 target.txt
-main.out
 .DS_Store
 /result*
 .air.toml
 tmp
 *.ccache
-sharefinder
+/sharefinder
 CLAUDE.md
 .claude
 docs
