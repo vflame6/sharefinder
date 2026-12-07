@@ -128,13 +128,17 @@ func TestReport_HostileNames(t *testing.T) {
 		var v any
 		jsonBlock(t, html, id, &v)
 	}
-	// every text column is rendered as text, never as HTML: 19 text columns
+	// every text column is rendered as text, never as HTML: 18 text columns
 	// across the three tables, and no string column without a renderer
 	if !strings.Contains(html, "var text = DataTable.render.text();") {
 		t.Error("the report must render text columns with DataTable.render.text()")
 	}
-	if n := strings.Count(html, "{type: 'string', render: text"); n != 19 {
-		t.Errorf("text columns rendered with render.text: %d, want 19", n)
+	if n := strings.Count(html, "{type: 'string', render: text"); n != 18 {
+		t.Errorf("text columns rendered with render.text: %d, want 18", n)
+	}
+	// the Write column of the shares shows labels of the scan file in badges
+	if !strings.Contains(html, "text.display(label)") {
+		t.Error("the Write column must escape the write access labels")
 	}
 	if strings.Contains(html, "{type: 'string'}") {
 		t.Error("a string column has no renderer, so its data would be drawn as HTML")

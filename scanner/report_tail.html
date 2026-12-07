@@ -74,6 +74,35 @@
         };
     }
 
+    // writeLabels is what the Write column of a share shows: No, Yes, or,
+    // when only a part of write access was granted, which part (WRITE (SUBDIR),
+    // WRITE (ACL)). access is the share's write access, its labels joined by "; ".
+    function writeLabels(write, access) {
+        if (write !== true) {
+            return [write === false ? 'No' : 'Unknown'];
+        }
+        var partial = (access || '').split('; ').filter(function (label) {
+            return label !== '' && label !== 'WRITE';
+        });
+        return partial.length > 0 ? partial : ['Yes'];
+    }
+
+    function writeClass(write) {
+        return write === true ? 'text-bg-danger' : write === false ? 'text-bg-light border' : 'text-bg-light text-muted border';
+    }
+
+    // writeCell renders the Write column of the shares table. The labels of a
+    // partial write access come from the scan file: they are escaped.
+    function writeCell(data, type, row) {
+        var labels = writeLabels(data, row[7]);
+        if (type !== 'display') {
+            return labels.join(' ');
+        }
+        return labels.map(function (label) {
+            return '<span class="badge ' + writeClass(data) + '">' + text.display(label) + '</span>';
+        }).join(' ');
+    }
+
     function size(data, type) {
         return type === 'display' || type === 'filter' ? humanSize(data) : data;
     }
@@ -99,6 +128,9 @@
         ]
     });
 
+    // A share row is [host, hostname, share, remark, type, read, write, write
+    // access, files, notes, identity]: the Write column shows the write access
+    // too, so the columns after it name the entry of the row they show.
     new DataTable('#table-shares', {
         data: shares,
         lengthMenu: [[20, 100, -1], [20, 100, 'All']],
@@ -109,11 +141,10 @@
             {type: 'string', render: text},
             {type: 'string', render: text},
             {type: 'string', render: badge('Yes', 'No', 'text-bg-warning', 'text-bg-light border')},
-            {type: 'string', render: badge('Yes', 'No', 'text-bg-danger', 'text-bg-light border')},
-            {type: 'string', render: text},
-            {type: 'num'},
-            {type: 'string', render: text},
-            {type: 'string', render: text}
+            {type: 'string', render: writeCell},
+            {type: 'num', data: 8},
+            {type: 'string', render: text, data: 9},
+            {type: 'string', render: text, data: 10}
         ],
         createdRow: function (row, data) {
             if (data[6] === true) {
@@ -511,10 +542,17 @@
             card.appendChild(el('p', 'text-muted', 'No shares.'));
             return;
         }
-        var list = smallTable(['Share', 'Remark', 'Type', 'Read', 'Write', 'Write access', 'Files', 'Notes']);
+        var list = smallTable(['Share', 'Remark', 'Type', 'Read', 'Write', 'Files', 'Notes']);
         own.forEach(function (s) {
+            var write = el('span');
+            writeLabels(s[6], s[7]).forEach(function (label, i) {
+                if (i > 0) {
+                    write.appendChild(document.createTextNode(' '));
+                }
+                write.appendChild(el('span', 'badge ' + writeClass(s[6]), label));
+            });
             list.add([s[2], s[3], s[4], badgeNode(s[5], 'Yes', 'No', 'text-bg-warning', 'text-bg-light border'),
-                badgeNode(s[6], 'Yes', 'No', 'text-bg-danger', 'text-bg-light border'), s[7], s[8], s[9]],
+                write, s[8], s[9]],
             s[6] === true ? 'table-danger' : s[5] === true ? 'table-warning' : '');
         });
         card.appendChild(list.node);
