@@ -7,6 +7,38 @@ from the section of the released version.
 
 ## [Unreleased]
 
+## [1.5.3] - 2026-12-07
+
+### Changed
+
+- The HTML report is about 260 kB smaller: its Bootstrap Icons font holds
+  the five icons the report shows instead of about 2,000, and the DataTables
+  file-size plug-in, which the report did not use, is gone.
+- The shares tables of the HTML report have one Write column instead of
+  Write and Write access: it says Yes or No, or names the part of write
+  access that was granted (`WRITE (SUBDIR)`, `WRITE (ACL)`).
+- The container image no longer installs `bind-tools` and `ca-certificates`,
+  which sharefinder does not use, and is 12 MB smaller.
+- `auth` and `hunt` say that `--hashes` is not hex when it is not, instead
+  of printing the decoder's error alone.
+- One `Dockerfile` builds both the image from source and the published
+  image; it names what it copies, so `.dockerignore` is gone and nothing else
+  in the directory, such as scan results, enters a build. `docker build`
+  needs BuildKit, the default builder since Docker 23. The GoReleaser
+  configuration is `.github/goreleaser.yaml`.
+
+### Removed
+
+- Functions, fields and types of the `scanner`, `cmd` and `logger` Go
+  packages that nothing used any more, among them `scanner.SprintFiles`,
+  `scanner.SprintShares`, `scanner.ParseSharefinderRun` and `logger.Infof`;
+  `scanner.CreateOutputFile` and `scanner.WriteXMLHeader` replace the
+  `scanner.OutputWriter` type. The command line is unchanged.
+
+### Fixed
+
+- `null --help` described its target as "IP range of filename".
+
 ## [1.5.2] - 2026-11-26
 
 ### Changed
