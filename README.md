@@ -144,7 +144,7 @@ To Build:
 go build -o sharefinder .
 ```
 
-Build with Docker, which needs BuildKit, the default builder since Docker 23:
+Build with Docker:
 
 ```shell
 docker build -t sharefinder .
