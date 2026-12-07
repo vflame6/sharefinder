@@ -140,11 +140,11 @@ docker run --rm ghcr.io/vflame6/sharefinder -h
 
 To Build:
 
-```
+```shell
 go build -o sharefinder .
 ```
 
-Build with Docker:
+Build with Docker, which needs BuildKit, the default builder since Docker 23:
 
 ```shell
 docker build -t sharefinder .

@@ -47,3 +47,9 @@ those areas also need a check against a Windows domain.
 4. Tag the release (`git tag vX.Y.Z && git push origin vX.Y.Z`). The release
    workflow builds the binaries and the container image and takes the release
    notes from `CHANGELOG.md`.
+
+The release is configured in `.github/goreleaser.yaml`. GoReleaser does not
+look there by itself, and without a configuration it uses its defaults rather
+than fail, so name the file: `goreleaser check --config .github/goreleaser.yaml`,
+or `goreleaser release --snapshot --clean --config .github/goreleaser.yaml` to
+build everything, images included, without publishing.

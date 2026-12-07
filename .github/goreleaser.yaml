@@ -69,7 +69,9 @@ dockers_v2:
     platforms:
       - linux/amd64
       - linux/arm64
-    dockerfile: Dockerfile.release
+    # the release stage of the Dockerfile copies the binaries built above
+    flags:
+      - --target=release
     labels:
       org.opencontainers.image.source: https://github.com/vflame6/sharefinder
       org.opencontainers.image.version: "{{ .Version }}"

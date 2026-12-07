@@ -64,7 +64,7 @@ jobs:
       - name: go test
         run: go test ./...
 
-  # Every target .goreleaser.yaml builds. No code is specific to macOS, so
+  # Every target .github/goreleaser.yaml builds. No code is specific to macOS, so
   # building and vetting for darwin here stands in for a macOS runner.
   cross:
     name: cross-compile release targets
