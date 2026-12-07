@@ -271,6 +271,20 @@ func TestReport_LoadsNoFiles(t *testing.T) {
 	}
 }
 
+// The report names its icons by class, and vendor.html holds only the icons
+// the report uses: a class without a rule there would draw nothing.
+func TestReport_IconsAreDefined(t *testing.T) {
+	icons := regexp.MustCompile(`\bbi-[a-z0-9-]+`).FindAllString(reportHead+reportTail, -1)
+	if len(icons) == 0 {
+		t.Fatal("found no icon in the report's markup and script")
+	}
+	for _, icon := range icons {
+		if !regexp.MustCompile(`\.` + icon + `::before\{content:"\\f[0-9a-f]{3}"\}`).MatchString(reportVendor) {
+			t.Errorf("the report uses the icon %s, which vendor.html does not define", icon)
+		}
+	}
+}
+
 func TestReport_CompleteScan(t *testing.T) {
 	buf := reportScan(t, "a.txt")
 	end, _ := json.Marshal(EndRecord{Type: RecordEnd, ScanID: "01JDK4", Time: sinkTime, Targets: 2, Reachable: 2, Authenticated: 2})
