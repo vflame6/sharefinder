@@ -7,6 +7,8 @@ from the section of the released version.
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-08
+
 ### Added
 
 - SMB1. A host that does not negotiate SMB 2 or 3 is scanned over SMB1, with
