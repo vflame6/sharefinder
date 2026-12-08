@@ -5,14 +5,21 @@ Vendored modules
 
   The Go modules sharefinder depends on are vendored into the orig tarball:
   several of them (go-smb and the forks of gokrb5 and gofork it uses, golog,
-  mstypes, ndr) are not packaged in Debian. Build the orig tarball of version
-  X.Y.Z with:
+  mstypes, ndr, Manticore and winacl) are not packaged in Debian. Build the
+  orig tarball of version X.Y.Z with:
 
     git clone --branch vX.Y.Z https://github.com/vflame6/sharefinder.git sharefinder-X.Y.Z
     cd sharefinder-X.Y.Z
     go mod vendor
+    find vendor/github.com/TheManticoreProject -type f \
+      \( -name '*.pdf' -o -name '*.idl' -o -name '*.py' \) -delete
     cd ..
     tar --exclude-vcs -czf sharefinder_X.Y.Z.orig.tar.gz sharefinder-X.Y.Z
+
+  The files deleted from the Manticore modules are not needed to build: two
+  RFCs as PDF, which are not free in Debian's sense, two interface
+  definitions from Microsoft's protocol documentation, and three scripts
+  that generate source files.
 
   debian/rules builds with GOFLAGS=-mod=vendor and GOTOOLCHAIN=local, so only
   the vendored sources and the packaged Go toolchain are used. go.mod

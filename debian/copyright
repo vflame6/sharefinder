@@ -34,6 +34,10 @@ Files: vendor/github.com/Azure/go-ntlmssp/*
 Copyright: 2016 Microsoft
 License: MIT
 
+Files: vendor/github.com/TheManticoreProject/*
+Copyright: 2025 The Manticore Project
+License: MIT
+
 Files: vendor/github.com/go-asn1-ber/asn1-ber/*
        vendor/github.com/go-ldap/ldap/*
 Copyright: 2011-2015 Michael Mitton
