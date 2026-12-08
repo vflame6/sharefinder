@@ -37,7 +37,9 @@ func checkShares(ctx context.Context, c shareChecker, shares []mssrvs.NetShare, 
 			checked.WritePermission = len(labels) > 0
 			checked.WriteAccess = strings.Join(labels, ",")
 		}
-		if ctx.Err() != nil {
+		// cut short by Ctrl+C or by the loss of the connection: "no access"
+		// is then no finding about this share or the ones after it
+		if ctx.Err() != nil || connectionGone(c) {
 			break
 		}
 		result = append(result, checked)

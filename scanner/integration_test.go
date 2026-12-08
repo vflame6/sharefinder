@@ -49,6 +49,9 @@ type testShare struct {
 	// Writable lets the configured user write; GuestWritable and
 	// AnonymousWritable do the same for guest and null sessions.
 	Writable, GuestWritable, AnonymousWritable bool
+	// Encrypted makes the share take encrypted requests only (the server
+	// needs Encryption).
+	Encrypted bool
 }
 
 // testServerConfig describes the test server.
@@ -63,6 +66,8 @@ type testServerConfig struct {
 	Latency time.Duration
 	// DNSName is the DNS computer name the server reports in NTLM target info.
 	DNSName string
+	// Encryption makes the server offer SMB 3 encryption.
+	Encryption bool
 }
 
 // testServer is a running in-process SMB server.
@@ -87,10 +92,11 @@ func startTestServer(t testing.TB, cfg testServerConfig) *testServer {
 		DnsComputerName: cfg.DNSName,
 		// no Domain: accept the account whatever domain the client names,
 		// as a standalone server does for local accounts
-		Authenticator:   &server.MapAuthenticator{Accounts: accounts},
-		AllowGuest:      cfg.AllowGuest,
-		AllowAnonymous:  cfg.AllowAnonymous,
-		SigningRequired: cfg.SigningRequired,
+		Authenticator:       &server.MapAuthenticator{Accounts: accounts},
+		AllowGuest:          cfg.AllowGuest,
+		AllowAnonymous:      cfg.AllowAnonymous,
+		SigningRequired:     cfg.SigningRequired,
+		EncryptionSupported: cfg.Encryption,
 		OnSessionSetup: func(_ *server.Conn, _ *server.Session, _ []byte, stage server.SessionSetupStage) (*server.Status, error) {
 			if stage == server.SessionSetupStageAuthenticate {
 				s.logons.Add(1)
@@ -123,6 +129,7 @@ func startTestServer(t testing.TB, cfg testServerConfig) *testServer {
 			WritableUsers:     writers,
 			GuestWritable:     share.GuestWritable,
 			AnonymousWritable: share.AnonymousWritable,
+			EncryptData:       share.Encrypted,
 		})
 		s.roots[share.Name] = root
 	}

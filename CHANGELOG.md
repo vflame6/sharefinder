@@ -7,6 +7,138 @@ from the section of the released version.
 
 ## [Unreleased]
 
+### Added
+
+- SMB1. A host that does not negotiate SMB 2 or 3 is scanned over SMB1, with
+  nothing to switch on: Windows before Vista and Server 2008, Samba 3, and
+  the NAS systems built on them. Such a host gives the same results as any
+  other and shows `dialect:1.0`; its operating system is the name it gives
+  itself, such as "Windows Server 2003 3790 Service Pack 2", and it is in the
+  relay list when it takes NTLM logons and does not require signing. NTLM
+  with a password or hash, Kerberos with a password, hash, AES key or ticket
+  cache, null and guest sessions, message signing where the server requires
+  it, `--proxy`, `matrix`, both write checks and `--max-auth-failures` work
+  as over SMB 2 and 3. The protocol engine is the smb_v10 client of
+  [Manticore](https://github.com/TheManticoreProject/Manticore); go-smb
+  still carries SMB 2 and 3, and its NTLM and Kerberos code logs on over
+  SMB1 too.
+  - The shares of an SMB1 host are listed over the connection they were
+    checked on, whatever `--max-conns-per-host` allows: servers of that age
+    take few sessions. (`matrix` holds one connection for each identity, as
+    on every host.)
+  - A server from before NTLMSSP (Windows NT 4, Samba 2, or a Samba 3 set
+    up like them) that sends a challenge gets an answer to it: first the
+    NTLMv2 answer with its LMv2 companion. Such a server does not say which
+    form it takes, and to one it does not know it says "logon failure", as
+    it does to a wrong password, or lets the user in as Guest. So after
+    that the NTLM answer follows, once, with the LM answer when the
+    password has one (up to 14 ASCII characters). These two can be cracked,
+    and a warning names the host that gets them.
+    - A wrong password is refused twice by such a server, and both refusals
+      count towards `--max-auth-failures`. With a limit of 1 the second form
+      is not sent, and a server that knows only the older answers is not
+      logged on to: the message of the limit says that a form was left
+      unsent and which limit sends it.
+    - A refusal that the same server takes back by accepting the second
+      form is not counted: the logon that followed has reset the account's
+      count of bad passwords.
+    - Such servers are logged on to one at a time, whatever `--threads` and
+      `--max-auth-failures` say: several that ask the same keeper of
+      accounts, refused side by side, would lock an account out with the
+      right password.
+    - A server that names another domain than the account's in its
+      negotiation keeps accounts of its own: once the credentials have
+      worked elsewhere, its refusal is not counted, as with every such
+      host.
+    - `matrix` starts the next account on a host with the form the host
+      took. A hash (`-H`) answers in both forms, without the LM answer.
+      `-k` is not answered with NTLM.
+  - A server from before NTLMSSP that wants the password itself gets it, in
+    clear text, and a warning names the host. A user name or password with
+    characters beyond ASCII is not sent that way. `null` and `guest` work
+    on both kinds. A server with share-level security, which has no
+    accounts, is scanned by `null` and `guest` for what it shares without a
+    password.
+  - A Kerberos ticket that is larger than one message of the server (4356
+    bytes on Windows XP) cannot be presented; the logon says so.
+  - When an SMB1 connection is lost in the middle of a host, a warning
+    names the host, and the shares that were not checked or listed yet are
+    left out of the results or marked as not listed: `--resume` takes them
+    up again.
+  - Samba 3.0 does not say when it gives an account it does not know a guest
+    session, so in an `auth` scan of such a server an unknown account shows
+    as a user session. A `guest` scan takes its session for the guest's
+    whatever the server says.
+  - For `--max-auth-failures` an SMB1 logon shows the credentials to be
+    right when the server names itself Windows, which says when a session
+    is its guest's, or has signed with the session key, which a server does
+    where it requires signing. Any other SMB1 session may be such a guest
+    session: it is no rejected logon, and it does not end the time in which
+    logons are sent one at a time. A scan of nothing but such servers logs
+    on one host after the other, and after it has got in somewhere still
+    counts the refusals of hosts that keep accounts of their own.
+  - `--write-check mask` reports the read-only shares of Samba 2 and 3 as
+    writable: those servers grant the open the check asks for and refuse
+    only the write itself. The default `file` check is right there.
+  - A host that accepts the connection and answers nothing is waited for
+    twice, once for SMB 2 and 3 and once for SMB1.
+
+- Port 139. A host that does not answer on port 445 is looked for on port
+  139, the NetBIOS session service, and scanned there, over SMB 2 and 3 or
+  over SMB1. Servers from before Windows 2000 and Samba 3 listen nowhere
+  else, and a filter may close 445 and leave 139 open. Such a host shows
+  `(port:139)`, has `port` in its JSONL and XML records, and is in the relay
+  list as `smb://ADDRESS:139`. A host that has answered on 445 is scanned
+  there and is not looked for on 139, whatever becomes of its connections
+  later. `--smb-port 139` scans every target there; with any other
+  `--smb-port` only that port is tried.
+  - The sweep asks port 139 when 445 has refused, or has not answered within
+    half of `--connect-timeout`, and then waits for both at once. An address
+    where nothing answers costs no more than one `--connect-timeout`, as
+    before, and two connection attempts in place of one; a host that is
+    slower than half of that time on 445 sees one connection to 139 that is
+    closed again; one that refuses 445 and says nothing on 139 is now waited
+    for. With `--disable-discovery` the first connection to a host tries the
+    ports one after the other.
+  - A session on port 139 starts with a request that calls the server by its
+    NetBIOS name. Samba and Windows up to Server 2003 answer to
+    `*SMBSERVER`; Windows since Vista answers to its own name only. The scan
+    asks for the name the target was given by or `hunt` found (its first
+    label), then for `*SMBSERVER`, then for the name the host's name service
+    gives: one datagram to port 137, which does not go through `--proxy`. A
+    target given by address that takes none of them is reported, with what
+    would get the scan in. In its requests the scan calls itself by a
+    made-up workstation name (`WIN-` and eleven characters).
+  - Windows has no SMB encryption on port 139 and does not answer a request
+    that arrives encrypted. There the scan encrypts nothing, and a share
+    (or a server) that requires encryption shows as not accessible.
+
+### Changed
+
+- `hunt` binds to plain LDAP, when LDAPS and StartTLS both fail, with NTLM
+  first and, when the server refuses that bind for another reason than the
+  credentials (NTLM is restricted, or the account may not use it), with a
+  simple bind, which sends the password in clear text. A warning says so. A
+  rejected password is not sent a second time, and no simple bind is tried
+  on a server that wants the bind signed or encrypted, which refuses it too.
+- A scan no longer ends when the scan of one host, or the listing of one
+  share, hits a bug in sharefinder or in a protocol library: the place is
+  reported with the error and the scan goes on.
+- The binaries are about 3.5 MB larger.
+
+### Removed
+
+- `--allow-plaintext-ldap` (`hunt`): the bind it allowed is tried without
+  being asked for.
+
+### Fixed
+
+- A scan that `--max-auth-failures` stopped on its last logon could end as
+  if nothing had happened, with exit status 0.
+- The file write check reported "write probe file ... may remain" for a
+  share on a medium that cannot be written to, such as a CD drive, where
+  nothing was created.
+
 ## [1.5.3] - 2026-12-07
 
 ### Changed

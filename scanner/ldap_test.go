@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/go-ldap/ldap/v3"
@@ -40,7 +41,6 @@ func TestChooseBind(t *testing.T) {
 	kerberos := LDAPOptions{Kerberos: true, Username: "u", Password: "p"}
 	hash := LDAPOptions{Username: "u", Hash: "31d6cfe0d16ae931b73c59d7e0c089c0"}
 	password := LDAPOptions{Username: "u", Password: "p"}
-	allowed := LDAPOptions{Username: "u", Password: "p", AllowPlaintext: true}
 
 	tests := []struct {
 		name string
@@ -53,8 +53,7 @@ func TestChooseBind(t *testing.T) {
 		{"hash over plain", hash, transportPlain, bindNTLMHash},
 		{"password over LDAPS", password, transportLDAPS, bindSimple},
 		{"password over StartTLS", password, transportStartTLS, bindSimple},
-		{"password over plain uses NTLM", password, transportPlain, bindNTLMPassword},
-		{"password over plain, simple bind allowed", allowed, transportPlain, bindSimple},
+		{"password over plain starts with NTLM", password, transportPlain, bindNTLMPassword},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -90,14 +89,95 @@ func TestBindLDAP_PasswordOverPlainUsesNTLM(t *testing.T) {
 	}
 }
 
-func TestBindLDAP_SimpleOverPlainOnlyWhenAllowed(t *testing.T) {
-	b := &fakeBinder{}
-	o := LDAPOptions{Host: net.ParseIP("10.0.0.1"), Username: "u", Password: "p", Domain: "corp.local", AllowPlaintext: true}
-	if err := bindLDAP(b, o, transportPlain, nil); err != nil {
-		t.Fatal(err)
+// adBindError is a bind refusal as Active Directory words it: result code 49
+// with the reason in the data field.
+func adBindError(data string) error {
+	return &ldap.Error{
+		ResultCode: ldap.LDAPResultInvalidCredentials,
+		Err:        fmt.Errorf("80090308: LdapErr: DSID-0C09044E, comment: AcceptSecurityContext error, data %s, v2580", data),
 	}
-	if !reflect.DeepEqual(b.calls, []string{"simple:u@corp.local"}) {
-		t.Fatalf("calls: %v", b.calls)
+}
+
+// Without TLS, a server that refuses the NTLM bind for another reason than
+// the credentials (NTLM is restricted, the account may not use it) still gets
+// a simple bind, with no option to ask for it: the scan comes first.
+func TestBindLDAP_PlainFallsBackToSimpleBind(t *testing.T) {
+	refusals := map[string]error{
+		"NTLM blocked":            adBindError("791"),
+		"account restriction":     adBindError("52f"),
+		"method not supported":    &ldap.Error{ResultCode: ldap.LDAPResultAuthMethodNotSupported, Err: errors.New("NTLM is disabled")},
+		"not an LDAP result code": errors.New("unexpected NTLM challenge"),
+	}
+	for name, ntlmErr := range refusals {
+		t.Run(name, func(t *testing.T) {
+			b := &fakeBinder{ntlmErr: ntlmErr}
+			o := LDAPOptions{Host: net.ParseIP("10.0.0.1"), Username: "u", Password: "p", Domain: "corp.local"}
+			var err error
+			out := captureLog(t, func() { err = bindLDAP(b, o, transportPlain, nil) })
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(b.calls, []string{`ntlm-password:corp.local\u`, "simple:u@corp.local"}) {
+				t.Fatalf("calls: %v", b.calls)
+			}
+			// the operator is told that the password went out unprotected
+			if !strings.Contains(out, "10.0.0.1") || !strings.Contains(out, "clear text") {
+				t.Fatalf("the clear-text bind must be announced: %q", out)
+			}
+		})
+	}
+}
+
+// A refusal of the credentials themselves is final: a simple bind with the
+// same password would be a second failed logon towards the lockout threshold.
+func TestBindLDAP_PlainRejectedCredentialsAreNotRetried(t *testing.T) {
+	for _, data := range []string{"525", "52e", "532", "533", "701", "773", "775"} {
+		t.Run(data, func(t *testing.T) {
+			rejected := adBindError(data)
+			b := &fakeBinder{ntlmErr: rejected}
+			o := LDAPOptions{Host: net.ParseIP("10.0.0.1"), Username: "u", Password: "p", Domain: "corp.local"}
+			err := bindLDAP(b, o, transportPlain, nil)
+			if !errors.Is(err, rejected) {
+				t.Fatalf("bindLDAP returned %v, want the NTLM rejection", err)
+			}
+			if !reflect.DeepEqual(b.calls, []string{`ntlm-password:corp.local\u`}) {
+				t.Fatalf("rejected credentials must not be sent again, calls: %v", b.calls)
+			}
+		})
+	}
+}
+
+// A server that wants the bind signed or encrypted says so to the NTLM bind
+// and would say it to the simple bind too: the password would go out in
+// clear text for nothing.
+func TestBindLDAP_PlainNoSimpleBindWhereItCannotWork(t *testing.T) {
+	for name, code := range map[string]uint16{
+		"signing required": ldap.LDAPResultStrongAuthRequired,
+		"TLS required":     ldap.LDAPResultConfidentialityRequired,
+	} {
+		t.Run(name, func(t *testing.T) {
+			refused := &ldap.Error{ResultCode: code, Err: errors.New("00002028: LdapErr: DSID-0C090259, comment: The server requires binds to turn on integrity checking if SSL\\TLS are not already active on the connection, data 0, v4563")}
+			b := &fakeBinder{ntlmErr: refused}
+			o := LDAPOptions{Host: net.ParseIP("10.0.0.1"), Username: "u", Password: "p", Domain: "corp.local"}
+			err := bindLDAP(b, o, transportPlain, nil)
+			if !errors.Is(err, refused) {
+				t.Fatalf("bindLDAP returned %v, want the server's refusal", err)
+			}
+			if !reflect.DeepEqual(b.calls, []string{`ntlm-password:corp.local\u`}) {
+				t.Fatalf("the password must not be sent where the bind cannot succeed, calls: %v", b.calls)
+			}
+		})
+	}
+}
+
+func TestBindLDAP_PlainBothBindsFail(t *testing.T) {
+	bindErr := errors.New("connection reset")
+	b := &fakeBinder{ntlmErr: adBindError("791"), bindErr: bindErr}
+	o := LDAPOptions{Host: net.ParseIP("10.0.0.1"), Username: "u", Password: "p", Domain: "corp.local"}
+	var err error
+	captureLog(t, func() { err = bindLDAP(b, o, transportPlain, nil) })
+	if !errors.Is(err, bindErr) {
+		t.Fatalf("bindLDAP returned %v, want the simple bind error", err)
 	}
 }
 

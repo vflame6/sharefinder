@@ -129,8 +129,14 @@ func (s *Scanner) enumerateHost(ctx context.Context, host DNHost) {
 		sink.ShareFinished(h, share)
 		s.Stats.Shares.Add(1)
 	}
-	open := func(ctx context.Context) (shareConn, error) {
-		return NewSMBConnection(ctx, host, o)
+	// An SMB1 host is listed over the connection it was checked on: servers
+	// of that age take few sessions, and parallel work is what makes them
+	// fall over.
+	var open func(context.Context) (shareConn, error)
+	if !conn.legacy() {
+		open = func(ctx context.Context) (shareConn, error) {
+			return NewSMBConnection(ctx, host, o)
+		}
 	}
 	s.listShares(ctx, h, jobs, conn, open)
 }
@@ -142,20 +148,25 @@ func describeHost(conn *Connection, host DNHost, o *Options) *Host {
 		Time:    time.Now(),
 		Version: "unknown",
 		Signing: conn.SigningRequired,
-		Dialect: dialectLabel(conn.session.Dialect()),
+		Dialect: conn.session.Dialect(),
 		Session: conn.SessionType,
 	}
 	if strings.Contains(host.Hostname, ".") {
 		h.FQDN = host.Hostname
 	}
-	if info := conn.GetTargetInfo(); info != nil {
-		if info.GuessedOSVersion != "" {
-			h.Version = info.GuessedOSVersion
-		}
+	if port := o.portOf(host); port != o.SmbPort {
+		h.Port = port
+	}
+	info := conn.GetTargetInfo()
+	if info != nil && info.GuessedOSVersion != "" {
+		h.Version = info.GuessedOSVersion
+	}
+	if info != nil && info.NBComputerName+info.NBDomainName+info.DnsComputerName+info.DnsDomainName != "" {
 		h.Hostname = info.NBComputerName
 		h.Domain = info.DnsDomainName
 	} else {
-		// Kerberos auth doesn't provide NTLM target info
+		// Kerberos auth doesn't provide NTLM target info: the server has
+		// not named itself (over SMB1 it may still have named its system)
 		h.Hostname = host.Hostname
 		h.Domain = o.Domain
 	}

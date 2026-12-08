@@ -192,3 +192,35 @@ func TestCloseOutputter_DefaultsTimeEnd(t *testing.T) {
 		t.Fatal("interrupted runs must still record an end time")
 	}
 }
+
+// A panic while one host is scanned, in sharefinder or in a protocol library
+// reading what the server sent, ends that host's scan and is reported; the
+// worker goes on with the next host.
+func TestRun_PanicInAHostScanIsContained(t *testing.T) {
+	srv := startTestServer(t, testServerConfig{User: testUser, Password: testPassword, Shares: labShares()})
+	o := asUser(integrationOptions(srv.Port()), testPassword)
+	o.Dialer, _ = NewDialer("", 300*time.Millisecond, 5*time.Second)
+	o.Timeout = 300 * time.Millisecond
+	o.OnNegotiated = func(host string, _ bool) { panic("slice bounds out of range [:9] with capacity 4") }
+
+	s := NewScanner(o, nil, time.Now(), 1)
+	var runErr error
+	out := captureLog(t, func() {
+		runErr = s.Run(context.Background(), targetsFromList([]DNHost{
+			{IP: net.ParseIP("127.0.0.1")},
+			{IP: net.ParseIP("192.0.2.1")}, // TEST-NET-1: never answers
+		}))
+	})
+	if runErr != nil {
+		t.Fatalf("Run = %v, want the scan to finish", runErr)
+	}
+	if !strings.Contains(out, "[ERROR] 127.0.0.1: ") || !strings.Contains(out, "slice bounds out of range") {
+		t.Errorf("the failure must be reported with its host and cause:\n%s", out)
+	}
+	if done := s.Stats.Done.Load(); done != 2 {
+		t.Errorf("%d targets done, want 2: the worker must go on after the panic", done)
+	}
+	if failed, authenticated := s.Stats.Failed.Load(), s.Stats.Authenticated.Load(); failed != 1 || authenticated != 0 {
+		t.Errorf("%d failed, %d authenticated; want 1, 0", failed, authenticated)
+	}
+}

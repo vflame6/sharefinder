@@ -3,6 +3,7 @@ package scanner
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/jfjallid/go-smb/dcerpc/mssrvs"
@@ -65,5 +66,41 @@ func TestCheckShares_CancelledShareIsLeftOut(t *testing.T) {
 	got := checkShares(ctx, checker, shares, &Options{WriteCheck: WriteCheckOff})
 	if len(got) != 1 || got[0].ShareName != "A" {
 		t.Fatalf("got %+v, want only A: B's checks were cut short and C never ran", got)
+	}
+}
+
+// lostChecker loses its connection during the check of one share.
+type lostChecker struct {
+	lostAt  string
+	checked []string
+	lost    bool
+}
+
+func (c *lostChecker) CheckReadAccess(share string) error {
+	c.checked = append(c.checked, share)
+	if share == c.lostAt {
+		c.lost = true
+	}
+	if c.lost {
+		return errors.New("connection reset by peer")
+	}
+	return nil
+}
+
+func (c *lostChecker) CheckWriteAccess(string, WriteCheckMode) []string { return nil }
+func (c *lostChecker) gone() bool                                       { return c.lost }
+
+// A share that was being checked when the connection went, and those after
+// it, are not findings: "no access" is what a dead connection says of every
+// share. They are left out, as after Ctrl+C, and a resumed scan checks them.
+func TestCheckShares_LostConnectionLeavesTheRestOut(t *testing.T) {
+	c := &lostChecker{lostAt: "B"}
+	shares := []mssrvs.NetShare{{Name: "A"}, {Name: "B"}, {Name: "C"}, {Name: "D"}}
+	got := checkShares(context.Background(), c, shares, &Options{WriteCheck: WriteCheckFile})
+	if len(got) != 1 || got[0].ShareName != "A" || !got[0].ReadPermission {
+		t.Errorf("checked shares %+v, want A alone", got)
+	}
+	if strings.Join(c.checked, ",") != "A,B" {
+		t.Errorf("checks sent for %v, want none after the connection was lost", c.checked)
 	}
 }

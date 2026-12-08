@@ -288,3 +288,53 @@ func TestWalkShare_RootErrorReturned(t *testing.T) {
 		t.Fatalf("walk returned %v, want the root listing error", err)
 	}
 }
+
+// goneLister loses its connection when it is asked for one directory.
+type goneLister struct {
+	fakeLister
+	lostAt string
+	lost   bool
+}
+
+func (g *goneLister) ListDirectory(share, dir, pattern string) ([]smb.SharedFile, error) {
+	if dir == g.lostAt {
+		g.lost = true
+	}
+	if g.lost {
+		g.calls = append(g.calls, dir)
+		return nil, errors.New("connection reset by peer")
+	}
+	return g.fakeLister.ListDirectory(share, dir, pattern)
+}
+
+func (g *goneLister) gone() bool { return g.lost }
+
+// A directory that cannot be listed is passed over and the walk goes on.
+// Not so when the connection is gone: every directory to come would fail
+// the same way, each with a warning of its own, and the share would look
+// listed. The walk ends with the error.
+func TestWalkShare_EndsWhenTheConnectionIsGone(t *testing.T) {
+	l := &goneLister{lostAt: "b"}
+	l.list = func(dir string) ([]smb.SharedFile, error) {
+		if dir != "" {
+			return []smb.SharedFile{{Name: "f.txt", FullPath: dir + `\f.txt`}}, nil
+		}
+		var dirs []smb.SharedFile
+		for _, name := range []string{"a", "b", "c", "d"} {
+			dirs = append(dirs, smb.SharedFile{Name: name, FullPath: name, IsDir: true})
+		}
+		return dirs, nil
+	}
+	skipped := 0
+	stats, err := walkShare(context.Background(), l, "DATA", ListLimits{}, true,
+		func(smb.SharedFile, int, []smb.SharedFile) {}, func(string, error) { skipped++ })
+	if err == nil {
+		t.Fatal("the walk must end with the error of the lost connection")
+	}
+	if strings.Join(l.calls, ",") != ",a,b" || skipped != 0 {
+		t.Errorf("listed %v with %d directories passed over; want the root, a, b and none", l.calls, skipped)
+	}
+	if stats.Dirs != 4 || stats.Files != 1 {
+		t.Errorf("stats %+v, want what was listed before the connection went", stats)
+	}
+}

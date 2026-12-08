@@ -16,8 +16,11 @@ type Host struct {
 	Domain   string    `xml:"domain,attr"`
 	Signing  bool      `xml:"signing,attr"`
 	Dialect  string    `xml:"dialect,attr,omitempty"` // negotiated SMB dialect, such as 3.1.1
-	Session  string    `xml:"session,attr,omitempty"`
-	Admin    *bool     `xml:"admin,attr,omitempty"`
+	// Port is the port the host was scanned on when that is not --smb-port:
+	// 139, of a host that does not answer on 445
+	Port    int    `xml:"port,attr,omitempty"`
+	Session string `xml:"session,attr,omitempty"`
+	Admin   *bool  `xml:"admin,attr,omitempty"`
 	// FQDN is the DNS name the host was scanned by, when the target was a
 	// name (given by the user or found by hunt). UNC paths use it, else the
 	// IP: the name a server reports for itself may point to another host.

@@ -2,7 +2,11 @@ package scanner
 
 import (
 	"context"
+	"fmt"
+	"runtime/debug"
 	"sync"
+
+	"github.com/vflame6/sharefinder/logger"
 )
 
 // Producer sends scan targets to out. It must return when ctx is done.
@@ -86,6 +90,13 @@ func (s *Scanner) Run(ctx context.Context, produce Producer) error {
 	if ctx.Err() != nil {
 		return context.Cause(ctx)
 	}
+	// a guard that tripped on the last logon of the run: the workers were
+	// done before its cancellation arrived
+	for _, guard := range guards {
+		if guard != nil && guard.Err() != nil {
+			return guard.Err()
+		}
+	}
 	return err
 }
 
@@ -104,8 +115,30 @@ func (s *Scanner) worker(ctx context.Context, queue <-chan DNHost, enumerate fun
 			case <-ctx.Done():
 				return
 			}
-			enumerate(ctx, host)
+			s.contained(ctx, host, enumerate)
 			s.slots.release()
 		}
 	}
+}
+
+// contained runs the scan of one host. A panic in it ends that host's scan
+// and is reported, and the scan goes on: the protocol libraries read
+// whatever a server sends, and one reply that breaks them must not cost the
+// hosts that are left.
+func (s *Scanner) contained(ctx context.Context, host DNHost, enumerate func(context.Context, DNHost)) {
+	defer func() {
+		if r := recover(); r != nil {
+			s.Stats.Failed.Add(1)
+			reportPanic(host.Address(), r)
+		}
+	}()
+	enumerate(ctx, host)
+}
+
+// reportPanic says where a scan broke off with a panic. It is a bug, in
+// sharefinder or in a library, and is never kept quiet: what the scan shows
+// for that place is less than there is.
+func reportPanic(where string, r any) {
+	logger.Error(fmt.Errorf("%s: the scan broke off here, which is a bug worth reporting: %v", where, r))
+	logger.Debugf("%s: %s", where, debug.Stack())
 }

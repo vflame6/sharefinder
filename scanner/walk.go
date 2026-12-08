@@ -104,6 +104,10 @@ func (w *walker) visit(dir smb.SharedFile, depth int, entries []smb.SharedFile) 
 		}
 		children, err := w.l.ListDirectory(w.share, entry.FullPath, "*")
 		if err != nil {
+			// not this directory's fault, and the same for all to come
+			if connectionGone(w.l) {
+				return err
+			}
 			if w.onErr != nil {
 				w.onErr(entry.FullPath, err)
 			}

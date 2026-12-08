@@ -2,6 +2,7 @@ package scanner
 
 import (
 	"context"
+	"fmt"
 	"sync"
 
 	"github.com/jfjallid/go-smb/smb"
@@ -49,6 +50,7 @@ type shareConn interface {
 // --max-conns-per-host - 1 more connections are opened with open as slots
 // free up while jobs remain, so a large host listed late in a busy scan
 // still gets them, and the scan never exceeds --threads connections.
+// Without open the first connection does all the work.
 // Every job is finished, also after Ctrl+C (as partial).
 func (s *Scanner) listShares(ctx context.Context, h *Host, jobs []shareJob, first shareConn, open func(context.Context) (shareConn, error)) {
 	o := s.Options
@@ -77,21 +79,34 @@ func (s *Scanner) listShares(ctx context.Context, h *Host, jobs []shareJob, firs
 	}
 	work := func(conn shareConn) {
 		for job, ok := take(); ok; job, ok = take() {
-			if ctx.Err() != nil {
+			switch {
+			case ctx.Err() != nil:
 				job.share.Partial = true
-			} else {
-				listShare(ctx, conn, sink, h, job.share, limits, o.Recurse, &s.Stats.Files)
+			case connectionGone(conn):
+				// said once already, when it happened
+				job.share.ListError = "the connection to the host was lost"
+			default:
+				s.listContained(ctx, conn, sink, h, job.share, limits)
 			}
 			sink.ShareFinished(h, job.share)
 			s.Stats.Shares.Add(1)
 		}
 	}
 
+	extra := min(o.MaxConnsPerHost, len(jobs)) - 1
+	if open == nil {
+		extra = 0
+	}
 	var wg sync.WaitGroup
-	for range min(o.MaxConnsPerHost, len(jobs)) - 1 {
+	for range extra {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			defer func() {
+				if r := recover(); r != nil {
+					reportPanic(h.IP, r)
+				}
+			}()
 			if !s.slots.acquire(ctx, drained) {
 				return
 			}
@@ -113,4 +128,16 @@ func (s *Scanner) listShares(ctx context.Context, h *Host, jobs []shareJob, firs
 	work(first)
 	wg.Wait()
 	sink.HostFinished(h)
+}
+
+// listContained lists one share. A panic in the listing costs that listing:
+// the share keeps what was listed so far and says why there is no more.
+func (s *Scanner) listContained(ctx context.Context, conn shareConn, sink Sink, h *Host, share *Share, limits ListLimits) {
+	defer func() {
+		if r := recover(); r != nil {
+			share.ListError = fmt.Sprintf("the listing broke off: %v", r)
+			reportPanic(h.IP+`\`+printable(share.ShareName), r)
+		}
+	}()
+	listShare(ctx, conn, sink, h, share, limits, s.Options.Recurse, &s.Stats.Files)
 }

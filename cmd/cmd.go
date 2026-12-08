@@ -432,12 +432,11 @@ func ExecuteAuth(ctx context.Context, s *scanner.Scanner, target, username, pass
 
 // HuntConfig holds the flags of the hunt command besides the credentials.
 type HuntConfig struct {
-	DC, Resolver       net.IP
-	Forest             bool
-	AllowPlaintextLDAP bool
-	IncludeDisabled    bool   // --include-disabled
-	ActiveWithin       string // --active-within, such as 90d
-	LDAPOnly           bool   // --ldap-only: list the computers, scan nothing
+	DC, Resolver    net.IP
+	Forest          bool
+	IncludeDisabled bool   // --include-disabled
+	ActiveWithin    string // --active-within, such as 90d
+	LDAPOnly        bool   // --ldap-only: list the computers, scan nothing
 }
 
 func ExecuteHunt(ctx context.Context, s *scanner.Scanner, username, password, hash, aesKey string, kerberos bool, dcHostname string, h HuntConfig) error {
@@ -462,7 +461,6 @@ func ExecuteHunt(ctx context.Context, s *scanner.Scanner, username, password, ha
 	s.Options.DomainController = h.DC
 	s.Options.CustomResolver = h.Resolver
 	s.Options.Forest = h.Forest
-	s.Options.AllowPlaintextLDAP = h.AllowPlaintextLDAP
 	s.Options.IncludeDisabled = h.IncludeDisabled
 	s.Options.ActiveWithin = activeWithin
 

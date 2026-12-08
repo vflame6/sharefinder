@@ -64,6 +64,7 @@ func TestIsExpectedSMBWriteDeniedError(t *testing.T) {
 		{name: "access denied", err: &smb.NTStatusError{Op: "Create", Status: smb.StatusAccessDenied, Err: smb.StatusMap[smb.StatusAccessDenied]}, want: true},
 		{name: "wrapped access denied", err: fmt.Errorf("put file: %w", &smb.NTStatusError{Op: "Create", Status: smb.StatusAccessDenied, Err: smb.StatusMap[smb.StatusAccessDenied]}), want: true},
 		{name: "privilege not held (unmapped status)", err: &smb.NTStatusError{Op: "Create", Status: statusPrivilegeNotHeld}, want: true},
+		{name: "write-protected media (a shared CD drive)", err: &smb.NTStatusError{Op: "Create", Status: statusMediaWriteProtected}, want: true},
 		{name: "other status", err: &smb.NTStatusError{Op: "Create", Status: smb.StatusBadNetworkName, Err: smb.StatusMap[smb.StatusBadNetworkName]}, want: false},
 		{name: "unexpected transport", err: errors.New("connection reset by peer"), want: false},
 	}

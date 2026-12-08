@@ -38,6 +38,12 @@ type DNHost struct {
 	Hostname string
 	IP       net.IP
 	OS       string // operating system from LDAP (hunt)
+	// smb1 is set once the host has refused SMB 2 and 3 and negotiated
+	// SMB1: the scan of it does not ask again
+	smb1 bool
+	// answer is the form of answer to its challenge that a host from before
+	// NTLMSSP took: the logon of the next account starts with it
+	answer answerForm
 }
 
 // NewScanner is a function to create new Scanner struct
@@ -292,16 +298,15 @@ func (s *Scanner) dialDCForDomain(ctx context.Context, domainName string, r **Re
 // ldapOptions describes an LDAP connection to host with the scan's credentials.
 func (s *Scanner) ldapOptions(host net.IP, dcHostname string, useGC bool) LDAPOptions {
 	return LDAPOptions{
-		Host:           host,
-		Username:       s.Options.Username,
-		Password:       s.Options.Password,
-		Hash:           s.Options.Hash,
-		Domain:         strings.ToLower(s.Options.Domain),
-		DCHostname:     dcHostname,
-		Kerberos:       s.Options.Kerberos,
-		UseGC:          useGC,
-		AllowPlaintext: s.Options.AllowPlaintextLDAP,
-		Dialer:         s.Options.Dialer,
-		AESKey:         s.Options.AESKey,
+		Host:       host,
+		Username:   s.Options.Username,
+		Password:   s.Options.Password,
+		Hash:       s.Options.Hash,
+		Domain:     strings.ToLower(s.Options.Domain),
+		DCHostname: dcHostname,
+		Kerberos:   s.Options.Kerberos,
+		UseGC:      useGC,
+		Dialer:     s.Options.Dialer,
+		AESKey:     s.Options.AESKey,
 	}
 }

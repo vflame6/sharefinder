@@ -114,7 +114,12 @@ func (rep *report) collect(typ string, raw []byte) error {
 				rep.summary.Admin++
 			}
 		}
-		rep.hosts = append(rep.hosts, []any{rec.Host, rec.Hostname, rec.Domain, rec.OS, rec.Signing, rec.Dialect, rec.Session, admin, len(rec.Shares), rec.Identity})
+		// a host that was not scanned on --smb-port says where
+		dialect := rec.Dialect
+		if rec.Port != 0 {
+			dialect = strings.TrimSpace(fmt.Sprintf("%s (port %d)", dialect, rec.Port))
+		}
+		rep.hosts = append(rep.hosts, []any{rec.Host, rec.Hostname, rec.Domain, rec.OS, rec.Signing, dialect, rec.Session, admin, len(rec.Shares), rec.Identity})
 	case RecordShare:
 		var rec ShareRecord
 		if json.Unmarshal(raw, &rec) != nil {

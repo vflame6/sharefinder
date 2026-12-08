@@ -20,6 +20,9 @@ func SprintHostLine(h Host) string {
 	if h.Dialect != "" {
 		result += fmt.Sprintf(" (dialect:%s)", h.Dialect)
 	}
+	if h.Port != 0 {
+		result += fmt.Sprintf(" (port:%d)", h.Port)
+	}
 	if h.Session != "" {
 		result += fmt.Sprintf(" (session:%s)", h.Session)
 	}

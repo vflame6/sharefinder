@@ -3,6 +3,7 @@ module github.com/vflame6/sharefinder
 go 1.26.0
 
 require (
+	github.com/TheManticoreProject/Manticore v1.1.9
 	github.com/alecthomas/kingpin/v2 v2.4.0
 	github.com/go-ldap/ldap/v3 v3.4.15
 	github.com/jfjallid/go-smb v0.12.0
@@ -14,6 +15,7 @@ require (
 
 require (
 	github.com/Azure/go-ntlmssp v0.1.1 // indirect
+	github.com/TheManticoreProject/winacl v1.3.1 // indirect
 	github.com/alecthomas/units v0.0.0-20240927000941-0f3dac36c52b // indirect
 	github.com/go-asn1-ber/asn1-ber v1.5.8 // indirect
 	github.com/google/uuid v1.6.0 // indirect
@@ -23,5 +25,6 @@ require (
 	github.com/xhit/go-str2duration/v2 v2.1.0 // indirect
 	golang.org/x/crypto v0.59.0 // indirect
 	golang.org/x/sys v0.50.0 // indirect
-	software.sslmate.com/src/go-pkcs12 v0.7.2 // indirect
+	golang.org/x/text v0.44.0 // indirect
+	software.sslmate.com/src/go-pkcs12 v0.7.3 // indirect
 )

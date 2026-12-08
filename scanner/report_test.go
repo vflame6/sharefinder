@@ -181,6 +181,20 @@ func TestReport_Counts(t *testing.T) {
 	}
 }
 
+// A host that was scanned on port 139 says so next to its dialect; the row
+// of every other host is as it has always been.
+func TestReport_HostPort(t *testing.T) {
+	var buf bytes.Buffer
+	sink := newTestJSONLSink(&buf)
+	sink.HostEnumerated(&Host{IP: "10.0.0.5", Dialect: "1.0", Port: 139, Time: sinkTime})
+	sink.HostEnumerated(&Host{IP: "10.0.0.6", Dialect: "3.1.1", Time: sinkTime})
+	var hosts [][]any
+	jsonBlock(t, renderReport(t, buf.Bytes()), "sf-hosts", &hosts)
+	if len(hosts) != 2 || hosts[0][5] != "1.0 (port 139)" || hosts[1][5] != "3.1.1" {
+		t.Errorf("host rows: %v", hosts)
+	}
+}
+
 // The report shows each host with its shares and each listed share as a tree
 // of its folders and files, which the page script builds from the entries:
 // they carry their path inside the share, directories included.

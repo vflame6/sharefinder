@@ -34,16 +34,62 @@ import (
 	"github.com/jfjallid/gokrb5/v9/types"
 )
 
-// socksRecorder is a SOCKS5 proxy that records the address of every CONNECT
-// it is asked for and refuses it.
-func socksRecorder(t *testing.T) (addr string, connects <-chan string) {
+// socksRequest answers the greeting of a SOCKS5 client and returns the
+// address of the CONNECT it asks for.
+func socksRequest(c net.Conn) (string, bool) {
+	// greeting: VER NMETHODS METHODS...
+	greeting := make([]byte, 2)
+	if _, err := io.ReadFull(c, greeting); err != nil {
+		return "", false
+	}
+	if _, err := io.ReadFull(c, make([]byte, greeting[1])); err != nil {
+		return "", false
+	}
+	_, _ = c.Write([]byte{5, 0}) // no authentication
+	// request: VER CMD RSV ATYP ADDR PORT
+	req := make([]byte, 4)
+	if _, err := io.ReadFull(c, req); err != nil {
+		return "", false
+	}
+	var host string
+	switch req[3] {
+	case 1, 4:
+		ip := make([]byte, map[byte]int{1: 4, 4: 16}[req[3]])
+		if _, err := io.ReadFull(c, ip); err != nil {
+			return "", false
+		}
+		host = net.IP(ip).String()
+	case 3:
+		n := make([]byte, 1)
+		if _, err := io.ReadFull(c, n); err != nil {
+			return "", false
+		}
+		name := make([]byte, n[0])
+		if _, err := io.ReadFull(c, name); err != nil {
+			return "", false
+		}
+		host = string(name)
+	default:
+		return "", false
+	}
+	port := make([]byte, 2)
+	if _, err := io.ReadFull(c, port); err != nil {
+		return "", false
+	}
+	return net.JoinHostPort(host, strconv.Itoa(int(binary.BigEndian.Uint16(port)))), true
+}
+
+// socksProxy is a SOCKS5 proxy that records the address of every CONNECT it
+// is asked for. With relay it connects those to this machine and refuses the
+// rest; without, it refuses them all.
+func socksProxy(t *testing.T, relay bool) (addr string, connects <-chan string) {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = ln.Close() })
-	ch := make(chan string, 16)
+	ch := make(chan string, 64)
 	go func() {
 		for {
 			c, err := ln.Accept()
@@ -53,51 +99,35 @@ func socksRecorder(t *testing.T) (addr string, connects <-chan string) {
 			go func(c net.Conn) {
 				defer func() { _ = c.Close() }()
 				_ = c.SetDeadline(time.Now().Add(5 * time.Second))
-				// greeting: VER NMETHODS METHODS...
-				greeting := make([]byte, 2)
-				if _, err := io.ReadFull(c, greeting); err != nil {
+				target, ok := socksRequest(c)
+				if !ok {
 					return
 				}
-				if _, err := io.ReadFull(c, make([]byte, greeting[1])); err != nil {
+				ch <- target
+				var upstream net.Conn
+				if relay && strings.HasPrefix(target, "127.0.0.1:") {
+					upstream, _ = net.DialTimeout("tcp", target, 2*time.Second)
+				}
+				if upstream == nil {
+					_, _ = c.Write([]byte{5, 5, 0, 1, 0, 0, 0, 0, 0, 0}) // connection refused
 					return
 				}
-				_, _ = c.Write([]byte{5, 0}) // no authentication
-				// request: VER CMD RSV ATYP ADDR PORT
-				req := make([]byte, 4)
-				if _, err := io.ReadFull(c, req); err != nil {
-					return
-				}
-				var host string
-				switch req[3] {
-				case 1, 4:
-					ip := make([]byte, map[byte]int{1: 4, 4: 16}[req[3]])
-					if _, err := io.ReadFull(c, ip); err != nil {
-						return
-					}
-					host = net.IP(ip).String()
-				case 3:
-					n := make([]byte, 1)
-					if _, err := io.ReadFull(c, n); err != nil {
-						return
-					}
-					name := make([]byte, n[0])
-					if _, err := io.ReadFull(c, name); err != nil {
-						return
-					}
-					host = string(name)
-				default:
-					return
-				}
-				port := make([]byte, 2)
-				if _, err := io.ReadFull(c, port); err != nil {
-					return
-				}
-				ch <- net.JoinHostPort(host, strconv.Itoa(int(binary.BigEndian.Uint16(port))))
-				_, _ = c.Write([]byte{5, 5, 0, 1, 0, 0, 0, 0, 0, 0}) // connection refused
+				defer func() { _ = upstream.Close() }()
+				_, _ = c.Write([]byte{5, 0, 0, 1, 0, 0, 0, 0, 0, 0}) // succeeded
+				_ = c.SetDeadline(time.Time{})
+				go func() { _, _ = io.Copy(upstream, c); _ = upstream.Close() }()
+				_, _ = io.Copy(c, upstream)
 			}(c)
 		}
 	}()
 	return ln.Addr().String(), ch
+}
+
+// socksRecorder is a SOCKS5 proxy that records the address of every CONNECT
+// it is asked for and refuses it.
+func socksRecorder(t *testing.T) (addr string, connects <-chan string) {
+	t.Helper()
+	return socksProxy(t, false)
 }
 
 // Through --proxy the Kerberos exchange of the LDAP bind goes through the

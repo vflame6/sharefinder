@@ -54,10 +54,7 @@ type LDAPOptions struct {
 	DCHostname string
 	Kerberos   bool
 	UseGC      bool // Global Catalog ports 3269/3268 instead of 636/389
-	// AllowPlaintext permits a simple bind, which sends the password, over
-	// LDAP without TLS when LDAPS and StartTLS both fail.
-	AllowPlaintext bool
-	Dialer         *Dialer
+	Dialer     *Dialer
 	// AESKey is the Kerberos AES key of the user (--aes-key)
 	AESKey []byte
 }
@@ -81,21 +78,50 @@ const (
 	bindSimple
 )
 
-// chooseBind picks the bind for the credentials and transport. Kerberos never
-// falls back to another method. Over plain LDAP a password goes into an NTLM
-// bind, which does not send it; a simple bind, which sends it in clear text,
-// is used there only when AllowPlaintext is set.
+// chooseBind picks the first bind for the credentials and transport. Kerberos
+// never falls back to another method. Over plain LDAP a password goes into an
+// NTLM bind first, which does not send it; bindLDAP follows it with a simple
+// bind when the server refuses NTLM.
 func chooseBind(o LDAPOptions, t ldapTransport) bindMethod {
 	switch {
 	case o.Kerberos:
 		return bindGSSAPI
 	case o.Hash != "":
 		return bindNTLMHash
-	case t == transportPlain && !o.AllowPlaintext:
+	case t == transportPlain:
 		return bindNTLMPassword
 	default:
 		return bindSimple
 	}
+}
+
+// adRejectionData are the reasons Active Directory gives, in the data field
+// of an invalid-credentials bind error, for refusing the account itself: an
+// unknown user, a wrong or expired password, a disabled, expired or locked
+// account. Another bind with the same credentials fails the same way, and a
+// wrong password counts towards the lockout threshold a second time.
+var adRejectionData = []string{"525", "52e", "532", "533", "701", "773", "775"}
+
+// ldapCredentialsRejected reports whether a bind failed because of the
+// credentials, not because of the bind method.
+func ldapCredentialsRejected(err error) bool {
+	if !ldap.IsErrorWithCode(err, ldap.LDAPResultInvalidCredentials) {
+		return false
+	}
+	msg := err.Error()
+	for _, data := range adRejectionData {
+		if strings.Contains(msg, "data "+data+",") {
+			return true
+		}
+	}
+	return false
+}
+
+// ldapWantsProtection reports a bind the server refused because the
+// connection is neither signed nor encrypted. It refuses a simple bind for
+// the same reason, after the password has gone out in clear text.
+func ldapWantsProtection(err error) bool {
+	return ldap.IsErrorWithCode(err, ldap.LDAPResultStrongAuthRequired) || ldap.IsErrorWithCode(err, ldap.LDAPResultConfidentialityRequired)
 }
 
 // ldapBinder is the part of *ldap.Conn that binds.
@@ -106,8 +132,18 @@ type ldapBinder interface {
 	Bind(username, password string) error
 }
 
-// bindLDAP performs exactly the bind chooseBind selects.
+// bindLDAP performs the bind chooseBind selects. Without TLS, a password the
+// server does not take in an NTLM bind (NTLM is restricted, or the account
+// may not use it) is sent in a simple bind, in clear text: finding the
+// computers comes before keeping the password off the wire.
 func bindLDAP(b ldapBinder, o LDAPOptions, t ldapTransport, gss ldap.GSSAPIClient) error {
+	// simple bind with UPN (user@domain)
+	simpleBind := func() error {
+		if err := b.Bind(o.Username+"@"+o.Domain, o.Password); err != nil {
+			return fmt.Errorf("simple bind failed: %w", err)
+		}
+		return nil
+	}
 	switch chooseBind(o, t) {
 	case bindGSSAPI:
 		// SPN must be host-based ldap/<fqdn>
@@ -120,14 +156,17 @@ func bindLDAP(b ldapBinder, o LDAPOptions, t ldapTransport, gss ldap.GSSAPIClien
 			return fmt.Errorf("NTLM bind failed: %w", err)
 		}
 	case bindNTLMPassword:
-		if err := b.NTLMBind(o.Domain, o.Username, o.Password); err != nil {
+		err := b.NTLMBind(o.Domain, o.Username, o.Password)
+		if err == nil {
+			return nil
+		}
+		if ldapCredentialsRejected(err) || ldapWantsProtection(err) {
 			return fmt.Errorf("NTLM bind failed: %w", err)
 		}
+		logger.Warnf("NTLM bind over plain LDAP failed on %s (%v); trying a simple bind, which sends the password in clear text", o.Host, err)
+		return simpleBind()
 	default:
-		// simple bind with UPN (user@domain)
-		if err := b.Bind(o.Username+"@"+o.Domain, o.Password); err != nil {
-			return fmt.Errorf("simple bind failed: %w", err)
-		}
+		return simpleBind()
 	}
 	return nil
 }
@@ -158,8 +197,7 @@ func NewLDAPConnection(ctx context.Context, o LDAPOptions) (*LDAPConnection, err
 	return conn, nil
 }
 
-// dialLDAP opens the best protected LDAP connection the server offers. It
-// does not open a plain connection that could not be used to bind.
+// dialLDAP opens the best protected LDAP connection the server offers.
 func dialLDAP(ctx context.Context, o LDAPOptions) (*ldap.Conn, ldapTransport, error) {
 	// GC ports (3268/3269) avoid LDAP referrals for cross-domain searches; required by --forest.
 	ldapsAddr, ldapAddr := net.JoinHostPort(o.Host.String(), "636"), net.JoinHostPort(o.Host.String(), "389")
@@ -213,13 +251,8 @@ func dialLDAP(ctx context.Context, o LDAPOptions) (*ldap.Conn, ldapTransport, er
 	}
 	_ = l.Close()
 
-	// plain LDAP: a password goes into an NTLM bind unless a simple bind was
-	// explicitly allowed
-	if chooseBind(o, transportPlain) == bindSimple {
-		logger.Warnf("Failed to set up STARTTLS on %s; trying plain LDAP with a simple bind, which sends the password in clear text (--allow-plaintext-ldap)", ldapAddr)
-	} else {
-		logger.Warnf("Failed to set up STARTTLS on %s, trying plain LDAP without sending the password", ldapAddr)
-	}
+	// plain LDAP
+	logger.Warnf("Failed to set up STARTTLS on %s, trying plain LDAP", ldapAddr)
 	raw, err = o.Dialer.DialTracked(ctx, "tcp", ldapAddr)
 	if err != nil {
 		return nil, 0, err

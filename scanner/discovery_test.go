@@ -103,3 +103,31 @@ func TestSweep_CancelStopsPromptly(t *testing.T) {
 		t.Fatalf("the sweep took %v to stop after cancel", took)
 	}
 }
+
+// An address where nothing answers costs the sweep the time it gives one
+// port, also now that it asks two: --connect-timeout, or the dialer's own
+// connect timeout when that is the shorter one.
+func TestSweep_SilentAddressCostsOneTimeout(t *testing.T) {
+	for name, tt := range map[string]struct{ sweep, dialer, want time.Duration }{
+		"--connect-timeout": {sweep: 400 * time.Millisecond, dialer: 5 * time.Second, want: 400 * time.Millisecond},
+		"--timeout":         {sweep: 5 * time.Second, dialer: 400 * time.Millisecond, want: 400 * time.Millisecond},
+	} {
+		d, err := NewDialer("", tt.dialer, time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		o := &Options{Dialer: d, SmbPort: 445, Discovery: SweepConfig{Enabled: true, Threads: 1, Timeout: tt.sweep}}
+		if o.sessionPort() == 0 {
+			t.Fatal("the scan must have a session port to fall back to")
+		}
+		s := NewScanner(o, nil, time.Now(), 1)
+		start := time.Now()
+		if live := runSweep(context.Background(), s, testNet(1)); len(live) != 0 {
+			t.Fatalf("%s: %v answered", name, live)
+		}
+		if elapsed := time.Since(start); elapsed < tt.want-50*time.Millisecond || elapsed > tt.want+250*time.Millisecond {
+			t.Errorf("%s: the sweep took %v for one silent address, want about %v", name, elapsed, tt.want)
+		}
+		d.CloseAll()
+	}
+}

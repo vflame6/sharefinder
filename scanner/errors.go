@@ -24,7 +24,7 @@ const (
 	StageConnect   Stage = iota // TCP connect
 	StageAuth                   // session setup
 	StageEnumerate              // share listing and checks
-	StageNegotiate              // SMB negotiation: the port answered, SMB2 did not
+	StageNegotiate              // SMB negotiation: the port answered, but neither SMB 2/3 nor SMB1
 )
 
 func (s Stage) String() string {

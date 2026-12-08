@@ -98,6 +98,22 @@ func TestJSONLSink_HostFileAndEndRecords(t *testing.T) {
 	}
 }
 
+// A host that was not scanned on --smb-port says where it was scanned; the
+// record of every other host is as it has always been.
+func TestJSONLSink_HostPort(t *testing.T) {
+	for port, want := range map[int]bool{0: false, 139: true} {
+		var buf bytes.Buffer
+		sink := newTestJSONLSink(&buf)
+		sink.HostEnumerated(&Host{IP: "10.0.0.5", Port: port})
+		if got := strings.Contains(buf.String(), `"port":139`); got != want {
+			t.Errorf("port %d: record %s", port, buf.String())
+		}
+		if !want && strings.Contains(buf.String(), `"port"`) {
+			t.Errorf("a host on --smb-port has no port in its record: %s", buf.String())
+		}
+	}
+}
+
 func TestJSONLSink_ShareWriteAccessList(t *testing.T) {
 	var buf bytes.Buffer
 	sink := newTestJSONLSink(&buf)

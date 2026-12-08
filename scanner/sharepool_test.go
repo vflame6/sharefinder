@@ -225,3 +225,92 @@ func TestListShares_CancelFinishesEveryShare(t *testing.T) {
 		t.Fatalf("after Ctrl+C every share is still finished, the unlisted ones partial: finished %d, partial %d", len(sink.finished), partial)
 	}
 }
+
+// panickingConn breaks in the first listing it is asked for.
+type panickingConn struct{ broke atomic.Bool }
+
+func (c *panickingConn) WalkShare(ctx context.Context, share string, lim ListLimits, recurse bool,
+	emit func(dir smb.SharedFile, depth int, entries []smb.SharedFile), onErr func(string, error)) (walkStats, error) {
+	if c.broke.CompareAndSwap(false, true) {
+		panic("slice bounds out of range [:12] with capacity 8")
+	}
+	emit(smb.SharedFile{}, 0, []smb.SharedFile{{Name: "a.txt"}})
+	return walkStats{Files: 1}, nil
+}
+
+func (*panickingConn) Close() {}
+
+// A panic while one share is listed costs that share's listing, on whichever
+// connection it happens: the share is finished with the error, the other
+// shares are listed, the host is finished, and the scan goes on.
+func TestListShares_PanicInOneListingIsContained(t *testing.T) {
+	for name, extra := range map[string]bool{"on the host's connection": false, "on an extra connection": true} {
+		t.Run(name, func(t *testing.T) {
+			s, sink := poolScanner(1, 4, 1)
+			h := &Host{IP: "10.0.0.5"}
+			jobs := poolJobs(h, 6)
+			var first shareConn = &panickingConn{}
+			open := func(context.Context) (shareConn, error) { return nil, errors.New("not expected") }
+			if extra {
+				// the host's connection is busy for 50 ms with every share;
+				// the extra one breaks in its first listing
+				s.Options.MaxConnsPerHost = 2
+				first = &slowConn{probe: &poolProbe{}}
+				open = func(context.Context) (shareConn, error) { return &panickingConn{}, nil }
+			}
+			out := captureLog(t, func() { s.listShares(context.Background(), h, jobs, first, open) })
+
+			if len(sink.finished) != 6 || !sink.hostDone || sink.late {
+				t.Fatalf("finished %d shares, host finished %v", len(sink.finished), sink.hostDone)
+			}
+			broken := 0
+			for i := range h.Shares {
+				if h.Shares[i].ListError != "" {
+					broken++
+				}
+			}
+			if broken != 1 {
+				t.Errorf("%d shares carry a list error, want the one whose listing broke", broken)
+			}
+			if !strings.Contains(out, "[ERROR]") || !strings.Contains(out, "10.0.0.5") || !strings.Contains(out, "slice bounds out of range") {
+				t.Errorf("the failure must be reported with its host and cause:\n%s", out)
+			}
+			if got := len(s.slots); got != 1 {
+				t.Errorf("slots in use after the host = %d, want 1 (the host worker's)", got)
+			}
+		})
+	}
+}
+
+// goneConn has lost its connection.
+type goneConn struct{ walks atomic.Int64 }
+
+func (c *goneConn) WalkShare(ctx context.Context, share string, lim ListLimits, recurse bool,
+	emit func(dir smb.SharedFile, depth int, entries []smb.SharedFile), onErr func(string, error)) (walkStats, error) {
+	c.walks.Add(1)
+	return walkStats{}, errors.New("connection reset by peer")
+}
+
+func (*goneConn) Close()     {}
+func (*goneConn) gone() bool { return true }
+
+// The shares that are left to list when the connection is gone are finished
+// as not listed, with the reason, and without a try and a warning for each.
+func TestListShares_NothingIsTriedOnALostConnection(t *testing.T) {
+	s, sink := poolScanner(1, 4, 1)
+	h := &Host{IP: "10.0.0.5"}
+	jobs := poolJobs(h, 5)
+	conn := &goneConn{}
+	out := captureLog(t, func() { s.listShares(context.Background(), h, jobs, conn, nil) })
+	if conn.walks.Load() != 0 || out != "" {
+		t.Errorf("%d listings tried, output %q; want none", conn.walks.Load(), out)
+	}
+	if len(sink.finished) != 5 || !sink.hostDone {
+		t.Fatalf("finished %d shares, host finished %v", len(sink.finished), sink.hostDone)
+	}
+	for i := range h.Shares {
+		if h.Shares[i].ListError == "" || h.Shares[i].Listed {
+			t.Errorf("%s: listed %v, error %q; want not listed, with the reason", h.Shares[i].ShareName, h.Shares[i].Listed, h.Shares[i].ListError)
+		}
+	}
+}

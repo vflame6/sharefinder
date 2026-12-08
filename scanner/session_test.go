@@ -177,3 +177,159 @@ func TestEstablishSession_GuestProbeIsNotGuarded(t *testing.T) {
 		t.Fatal("guest and null probes must not count towards --max-auth-failures")
 	}
 }
+
+// formsSession is a connection to a server from before NTLMSSP: each logon
+// fails as outcomes say, and after a refusal it has another form to send
+// while outcomes last.
+type formsSession struct {
+	fakeSession
+	outcomes []error
+}
+
+func (f *formsSession) SessionSetup() error {
+	err := f.outcomes[f.setups]
+	f.setups++
+	return err
+}
+
+func (f *formsSession) nextAnswer() bool       { return f.setups < len(f.outcomes) }
+func (f *formsSession) answersChallenge() bool { return true }
+
+// A server that refuses the first form of the logon and has another gets
+// the second, under the guard like the first.
+func TestEstablishSession_SecondFormOfTheLogon(t *testing.T) {
+	guard := NewAuthGuard(5)
+	session := &formsSession{outcomes: []error{logonFailure(), nil}}
+	got, err := establishSession(context.Background(), session, AuthUser, guard, "10.0.0.5", accountScope{})
+	if err != nil || got != SessionUser || session.setups != 2 {
+		t.Fatalf("establishSession = %q, %v after %d logon(s); want a user session after 2", got, err, session.setups)
+	}
+	if guard.Failures() != 0 {
+		t.Errorf("%d failures, want 0: the server took the credentials", guard.Failures())
+	}
+
+	session = &formsSession{outcomes: []error{logonFailure(), logonFailure()}}
+	_, err = establishSession(context.Background(), session, AuthUser, guard, "10.0.0.5", accountScope{})
+	if !IsCredentialRejection(err) || classify(err) != StageAuth || session.setups != 2 || guard.Failures() != 2 {
+		t.Errorf("establishSession = %v after %d logon(s), %d failures; want a rejection after 2, both counted", err, session.setups, guard.Failures())
+	}
+
+	// without a guard both forms are sent as well
+	session = &formsSession{outcomes: []error{logonFailure(), nil}}
+	if _, err := establishSession(context.Background(), session, AuthUser, nil, "10.0.0.5", accountScope{}); err != nil || session.setups != 2 {
+		t.Errorf("no guard: %v after %d logon(s)", err, session.setups)
+	}
+
+	// a server that lets the user in as Guest has refused the credentials too
+	guest := &formsSession{outcomes: []error{nil, nil}}
+	guest.guest = true
+	_, err = establishSession(context.Background(), guest, AuthUser, NewAuthGuard(5), "10.0.0.5", accountScope{})
+	if !errors.Is(err, ErrGuestFallback) || guest.setups != 2 {
+		t.Errorf("guest: %v after %d logon(s), want the guest fallback after 2", err, guest.setups)
+	}
+}
+
+// The connection that waited at the guard is the one asked for another form.
+func TestFreshSession_AsksItsConnectionForAnotherForm(t *testing.T) {
+	type formsConn struct {
+		*formsSession
+		fakeCloser
+	}
+	conn := formsConn{formsSession: &formsSession{outcomes: []error{logonFailure(), nil}}}
+	fresh := &freshSession{conn: conn}
+	if err := fresh.SessionSetup(); err == nil || !fresh.nextAnswer() {
+		t.Errorf("SessionSetup = %v; the connection has another form", err)
+	}
+	if err := fresh.SessionSetup(); err != nil || fresh.nextAnswer() {
+		t.Errorf("SessionSetup = %v; no form is left", err)
+	}
+	if (&freshSession{conn: &fakeConn{fakeSession: &fakeSession{}}}).nextAnswer() {
+		t.Error("a connection of the newer protocols has one form of logon")
+	}
+}
+
+type fakeCloser struct{}
+
+func (fakeCloser) Close() {}
+
+// unprovenSession is a connection whose logon shows nothing about the
+// credentials: an SMB1 session nothing was signed in.
+type unprovenSession struct{ fakeSession }
+
+func (*unprovenSession) unprovenLogon() bool { return true }
+
+// The session is the user's, as far as anybody can tell, and the scan goes
+// on with it. The guard has learnt nothing.
+func TestEstablishSession_UnprovenLogon(t *testing.T) {
+	guard := NewAuthGuard(3)
+	session := &unprovenSession{}
+	got, err := establishSession(context.Background(), session, AuthUser, guard, "10.0.0.5", accountScope{})
+	if err != nil || got != SessionUser {
+		t.Fatalf("establishSession = %q, %v", got, err)
+	}
+	if guard.Verified() || guard.Failures() != 0 {
+		t.Errorf("verified %v, %d failures; want neither", guard.Verified(), guard.Failures())
+	}
+	if got, err := establishSession(context.Background(), session, AuthUser, nil, "10.0.0.5", accountScope{}); err != nil || got != SessionUser {
+		t.Errorf("no guard: %q, %v", got, err)
+	}
+	// a logon of the newer protocols shows the credentials to be right
+	if _, err := establishSession(context.Background(), &fakeSession{}, AuthUser, guard, "10.0.0.5", accountScope{}); err != nil || !guard.Verified() {
+		t.Errorf("SMB 2/3: %v, verified %v", err, guard.Verified())
+	}
+}
+
+// singleForm is a connection that could answer a challenge and has none to
+// answer: an SMB1 server with extended security.
+type singleForm struct{ fakeSession }
+
+func (*singleForm) answersChallenge() bool { return false }
+func (*singleForm) nextAnswer() bool       { return false }
+
+// Only a logon that may take two forms waits for its turn. Every other one
+// goes out as before, side by side with the rest, also while a host of the
+// old kind is busy with its own.
+func TestEstablishSession_OnlyTwoFormLogonsTakeTurns(t *testing.T) {
+	guard := NewAuthGuard(3)
+	guard.turn <- struct{}{} // a host from before NTLMSSP is logging on
+	defer func() { <-guard.turn }()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	for name, session := range map[string]sessionSetupper{"SMB 2/3": &fakeSession{}, "SMB1 with extended security": &singleForm{}} {
+		if _, err := establishSession(ctx, session, AuthUser, guard, "10.0.0.5", accountScope{}); err != nil {
+			t.Errorf("%s: %v; it must not wait for the turn of a host of another kind", name, err)
+		}
+	}
+	short, stop := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer stop()
+	waiting := &formsSession{outcomes: []error{nil}}
+	if _, err := establishSession(short, waiting, AuthUser, guard, "10.0.0.5", accountScope{}); err == nil || waiting.setups != 0 {
+		t.Errorf("a second host from before NTLMSSP: %v after %d logon(s); it waits for its turn", err, waiting.setups)
+	}
+}
+
+// A server from before NTLMSSP names its domain by the NetBIOS name alone,
+// which need not be the first label of the DNS name the credentials carry.
+// Wherever it stands in that name, the server is one of the domain: its
+// refusals count.
+func TestAccountScope_NetBIOSNameAmongTheLabels(t *testing.T) {
+	scope := accountScope{Domain: "ad.contoso.com"}
+	for domain, foreign := range map[string]bool{"CONTOSO": false, "AD": false, "WORKGROUP": true, "FABRIKAM": true} {
+		if got := scope.foreignHost([]string{domain}); got != foreign {
+			t.Errorf("a server of %s: foreign = %v, want %v", domain, got, foreign)
+		}
+	}
+}
+
+// A server that names itself in an NTLM challenge gives both names of its
+// domain, and is judged by them as before.
+func TestAccountScope_TwoNamesAreJudgedAsBefore(t *testing.T) {
+	scope := accountScope{Domain: "ad.contoso.com"}
+	if !scope.foreignHost([]string{"CONTOSO", "contoso.com"}) {
+		t.Error("a server of contoso.com is not one of ad.contoso.com")
+	}
+	if scope.foreignHost([]string{"AD", "ad.contoso.com"}) {
+		t.Error("a server of ad.contoso.com is one of ad.contoso.com")
+	}
+}

@@ -3,6 +3,7 @@ package scanner
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -16,7 +17,7 @@ const (
 	SessionNull  = "null"
 )
 
-// sessionSetupper is the part of a negotiated go-smb connection that logs on.
+// sessionSetupper is the part of a negotiated connection that logs on.
 type sessionSetupper interface {
 	SessionSetup() error
 	IsGuestSession() bool
@@ -40,6 +41,13 @@ func (a accountScope) foreignHost(serverDomains []string) bool {
 		return true
 	}
 	if a.Domain == "" {
+		return false
+	}
+	// A server from before NTLMSSP announces one name, the NetBIOS name of
+	// its domain, which may be any label of the DNS name the credentials
+	// carry (CONTOSO for ad.contoso.com): then it is one of the domain.
+	named := slices.DeleteFunc(slices.Clone(serverDomains), func(d string) bool { return d == "" })
+	if len(named) == 1 && slices.ContainsFunc(strings.Split(a.Domain, "."), func(label string) bool { return strings.EqualFold(label, named[0]) }) {
 		return false
 	}
 	announced := false
@@ -88,14 +96,29 @@ func establishSession(ctx context.Context, s sessionSetupper, mode AuthMode, gua
 		if mode == AuthUser && s.IsGuestSession() {
 			return rejected(ErrGuestFallback)
 		}
+		if unproven, ok := s.(interface{ unprovenLogon() bool }); ok && mode == AuthUser && unproven.unprovenLogon() {
+			return errUnprovenLogon
+		}
 		return nil
 	}
 
+	// a server from before NTLMSSP may take the credentials in a second
+	// form, and such servers are logged on to one at a time: see DoEither
+	old, _ := s.(otherAnswers)
 	var err error
-	if mode == AuthUser && guard != nil {
+	switch {
+	case mode == AuthUser && guard != nil && old != nil && old.answersChallenge():
+		err = guard.DoEither(ctx, logon, old.nextAnswer)
+	case mode == AuthUser && guard != nil:
 		err = guard.Do(ctx, logon)
-	} else {
+	default:
 		err = logon()
+		if err != nil && !errors.Is(err, errUnprovenLogon) && old != nil && old.nextAnswer() {
+			err = logon()
+		}
+		if errors.Is(err, errUnprovenLogon) {
+			err = nil
+		}
 	}
 	if err != nil {
 		var stageErr *StageError
@@ -105,6 +128,14 @@ func establishSession(ctx context.Context, s sessionSetupper, mode AuthMode, gua
 		return "", err
 	}
 	return sessionTypeOf(s), nil
+}
+
+// otherAnswers is a connection whose logon may have more than one form: to
+// a server from before NTLMSSP, which wants an answer to its challenge. See
+// smb1Conn.nextAnswer.
+type otherAnswers interface {
+	answersChallenge() bool
+	nextAnswer() bool
 }
 
 // sessionConn is a negotiated connection that can log on and be closed.
@@ -138,6 +169,24 @@ func (f *freshSession) SessionSetup() error {
 	return f.conn.SessionSetup()
 }
 
+// nextAnswer asks the connection for another form of the logon it refused.
+func (f *freshSession) nextAnswer() bool {
+	forms, ok := f.conn.(otherAnswers)
+	return ok && forms.nextAnswer()
+}
+
+func (f *freshSession) answersChallenge() bool {
+	forms, ok := f.conn.(otherAnswers)
+	return ok && forms.answersChallenge()
+}
+
+// unprovenLogon reports a session that shows nothing about the credentials:
+// see smb1Conn.unprovenLogon.
+func (f *freshSession) unprovenLogon() bool {
+	unproven, ok := f.conn.(interface{ unprovenLogon() bool })
+	return ok && unproven.unprovenLogon()
+}
+
 func (f *freshSession) IsGuestSession() bool { return f.conn != nil && f.conn.IsGuestSession() }
 func (f *freshSession) IsNullSession() bool  { return f.conn != nil && f.conn.IsNullSession() }
 func (f *freshSession) ServerDomains() []string {
@@ -154,8 +203,17 @@ func (f *freshSession) Close() {
 	}
 }
 
+// negotiatedConn is a negotiated connection of either protocol: it logs on
+// and then serves the scanner.
+type negotiatedConn interface {
+	sessionConn
+	client() smbClient
+}
+
 // smbSession adapts a go-smb connection to sessionConn.
 type smbSession struct{ *smb.Connection }
+
+func (s smbSession) client() smbClient { return smb2Client(s) }
 
 func (s smbSession) ServerDomains() []string {
 	info := s.GetTargetInfo()

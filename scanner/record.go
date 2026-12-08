@@ -47,6 +47,7 @@ type HostRecord struct {
 	OS       string    `json:"os,omitempty"`
 	Signing  bool      `json:"signing"`
 	Dialect  string    `json:"dialect,omitempty"`
+	Port     int       `json:"port,omitempty"` // when the host was not scanned on --smb-port: 139
 	Session  string    `json:"session,omitempty"`
 	Admin    *bool     `json:"admin,omitempty"`
 	Shares   []string  `json:"shares"`

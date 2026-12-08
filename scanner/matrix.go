@@ -197,9 +197,10 @@ func (s *Scanner) matrixHost(ctx context.Context, host DNHost) {
 		conn, err := NewSMBConnection(ctx, host, id.options(o))
 		if err != nil {
 			stage := classify(err)
-			// a host that does not answer, or does not speak SMB2, fails the
-			// same way for every identity: report it once
-			if (stage == StageConnect && !reached) || stage == StageNegotiate {
+			// a host that does not answer, or negotiates neither SMB 2/3
+			// nor SMB1, fails the same way for every identity: report it
+			// once. A host that an identity before got through to stays.
+			if (stage == StageConnect || stage == StageNegotiate) && !reached {
 				if stage == StageNegotiate {
 					s.Stats.Reachable.Add(1)
 					s.Stats.Failed.Add(1)
@@ -223,6 +224,7 @@ func (s *Scanner) matrixHost(ctx context.Context, host DNHost) {
 		defer conn.Close()
 		reached = true
 		conns[i] = conn
+		host.smb1, host.answer = conn.legacy(), conn.oldAnswer()
 		shares, err := conn.GetSharesList()
 		if err != nil {
 			logger.Debugf("%s: %s cannot list the shares: %v", host.Address(), id.Label, err)

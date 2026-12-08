@@ -116,17 +116,10 @@ func (conn *Connection) checkWriteMask(share string) []string {
 		if contains(granted, probe.label) {
 			continue
 		}
-		opts := smb.NewCreateReqOpts()
-		opts.DesiredAccess = probe.mask
-		opts.ShareAccess = smb.FileShareRead | smb.FileShareWrite | smb.FileShareDelete
-		opts.CreateDisp = smb.FileOpen
-		opts.CreateOpts = smb.FileDirectoryFile
-		f, err := conn.session.OpenFileExt(share, "", opts)
-		if err != nil {
+		if err := conn.session.OpenRoot(share, probe.mask); err != nil {
 			logger.Debugf("no %s on %s\\%s (mask 0x%08x): %v", probe.label, conn.host, printable(share), probe.mask, err)
 			continue
 		}
-		logCloseError("failed to close share root of "+share, f.CloseFile())
 		granted = append(granted, probe.label)
 	}
 	return writeLabels(granted)
